@@ -1,0 +1,9 @@
+.env
+*.db
+*.png
+*.jpg
+*.zip
+*.img
+__pycache__/
+venv/
+bot.py

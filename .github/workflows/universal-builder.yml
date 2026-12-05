@@ -1,0 +1,211 @@
+name: AuroraX Universal 4.19 Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Target kernel repo (owner/repo)"
+        required: true
+        type: string
+      branch:
+        description: "Target branch"
+        required: true
+        type: string
+      defconfig:
+        description: "Defconfig path (e.g. vendor/fog-perf_defconfig)"
+        required: true
+        type: string
+      image:
+        description: "Kernel image target (Image.gz / Image.gz-dtb)"
+        required: true
+        default: "Image.gz"
+        type: string
+      mode:
+        description: "Build mode (folkpatch / ksun)"
+        required: true
+        default: "folkpatch"
+        type: choice
+        options:
+          - folkpatch
+          - ksun
+      brand:
+        description: "Custom uname brand"
+        required: true
+        default: "AuroraX"
+        type: string
+      chat_id:
+        description: "Telegram user chat_id (optional for manual test)"
+        required: false
+        default: ""
+        type: string
+      order_id:
+        description: "Order ID"
+        required: true
+        default: "MANUAL"
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Target Kernel
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.inputs.repo }}
+          ref: ${{ github.event.inputs.branch }}
+          fetch-depth: 1
+
+      - name: Install Dependencies & ZyC Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex \
+            libssl-dev libelf-dev python2 python3 zip jq git
+          mkdir -p $HOME/clang
+          URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases/latest | jq -r '.assets[0].browser_download_url')
+          curl -L "$URL" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C $HOME/clang
+          rm clang.tar.gz
+
+      - name: Auto-Patch 4.19 & Integrate Mode
+        run: |
+          rm -f localversion*
+          sed -i 's/depends on DEBUG_KERNEL && KALLSYMS/depends on KALLSYMS/' init/Kconfig
+          if [ "${{ github.event.inputs.mode }}" = "ksun" ]; then
+            curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+            sed -i 's/KERNEL_VERSION(4, 14, 222)/KERNEL_VERSION(5, 2, 0)/' drivers/kernelsu/compat/kernel_compat.h
+            if grep -q "copy_to_kernel_nofault(" mm/maccess.c && ! grep -q "probe_kernel_write(" mm/maccess.c; then
+              grep -rl "probe_kernel_write" drivers/kernelsu/ | xargs -r sed -i 's/probe_kernel_write/copy_to_kernel_nofault/g'
+            fi
+            if ! grep -q "int path_umount(" fs/namespace.c; then
+              python3 - << 'EOF'
+          p = "fs/namespace.c"
+          s = open(p).read()
+          bp = """static int can_umount(const struct path *path, int flags)
+          {
+          \tstruct mount *mnt = real_mount(path->mnt);
+
+          \tif (!may_mount())
+          \t\treturn -EPERM;
+          \tif (path->dentry != path->mnt->mnt_root)
+          \t\treturn -EINVAL;
+          \tif (!check_mnt(mnt))
+          \t\treturn -EINVAL;
+          \tif (mnt->mnt.mnt_flags & MNT_LOCKED)
+          \t\treturn -EINVAL;
+          \tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+          \t\treturn -EPERM;
+          \treturn 0;
+          }
+
+          int path_umount(struct path *path, int flags)
+          {
+          \tstruct mount *mnt = real_mount(path->mnt);
+          \tint ret;
+
+          \tret = can_umount(path, flags);
+          \tif (!ret)
+          \t\tret = do_umount(mnt, flags);
+
+          \tdput(path->dentry);
+          \tmntput_no_expire(mnt);
+          \treturn ret;
+          }
+
+          int ksys_umount("""
+          assert "int ksys_umount(" in s, "ksys_umount not found"
+          open(p, "w").write(s.replace("int ksys_umount(", bp, 1))
+          EOF
+            fi
+          fi
+
+      - name: Configure Kernel
+        run: |
+          export PATH="$HOME/clang/bin:$PATH"
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 "${{ github.event.inputs.defconfig }}"
+          ./scripts/config --file out/.config \
+            --set-str LOCALVERSION "-${{ github.event.inputs.brand }}" \
+            --disable LOCALVERSION_AUTO \
+            --enable KALLSYMS \
+            --enable KALLSYMS_ALL \
+            --enable OVERLAY_FS
+          if [ "${{ github.event.inputs.mode }}" = "ksun" ]; then
+            ./scripts/config --file out/.config \
+              --enable KSU \
+              --disable KSU_MANUAL_HOOK \
+              --disable KSU_KPROBES_HOOK \
+              --enable KSU_SYSCALL_TABLE_HOOK
+          fi
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+          echo "=== Verifikasi Config ==="
+          grep -E "CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_OVERLAY_FS" out/.config
+          grep -qx "CONFIG_KALLSYMS_ALL=y" out/.config || { echo "GAGAL: CONFIG_KALLSYMS_ALL tidak aktif!"; exit 1; }
+          if [ "${{ github.event.inputs.mode }}" = "ksun" ]; then
+            grep -qx "CONFIG_KSU=y" out/.config || { echo "GAGAL: CONFIG_KSU tidak aktif!"; exit 1; }
+          fi
+
+      - name: Compile Kernel
+        run: |
+          export PATH="$HOME/clang/bin:$PATH"
+          export KBUILD_BUILD_USER="${{ github.event.inputs.brand }}"
+          export KBUILD_BUILD_HOST="Build"
+          make -j$(nproc) O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            "${{ github.event.inputs.image }}"
+
+      - name: Package AnyKernel3 & Deliver to Telegram
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          cp "out/arch/arm64/boot/${{ github.event.inputs.image }}" AnyKernel3/
+          cat << 'EOF' > AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=${{ github.event.inputs.brand }} (${{ github.event.inputs.mode }})
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          supported.versions=
+          supported.patchlevels=
+          '; }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          EOF
+          OUTZIP="${{ github.event.inputs.brand }}-${{ github.event.inputs.mode }}-${{ github.event.inputs.order_id }}.zip"
+          (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
+          echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
+          if [ -n "${{ github.event.inputs.chat_id }}" ] && [ -n "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
+            curl -s -F "chat_id=${{ github.event.inputs.chat_id }}" \
+              -F "document=@$OUTZIP" \
+              -F "caption=Order #${{ github.event.inputs.order_id }} SELESAI! (${{ github.event.inputs.brand }} / ${{ github.event.inputs.mode }}). Selalu backup boot.img asli sebelum flash." \
+              "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendDocument"
+          fi
+
+      - name: Upload Artifact (Fallback for Manual Runs)
+        if: github.event.inputs.chat_id == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.OUTZIP }}
+          path: ${{ env.OUTZIP }}
+
+      - name: Notify Admin on Failure
+        if: failure()
+        run: |
+          if [ -n "${{ secrets.ADMIN_CHAT_ID }}" ] && [ -n "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+              -d "chat_id=${{ secrets.ADMIN_CHAT_ID }}" \
+              -d "text=Build GAGAL Order #${{ github.event.inputs.order_id }} (${{ github.event.inputs.repo }} / ${{ github.event.inputs.mode }}). Log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
