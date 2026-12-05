@@ -1,0 +1,155 @@
+name: AuroraX Smali Patcher (services.jar)
+
+on:
+  workflow_dispatch:
+    inputs:
+      jar_source:
+        description: "tg_file_id:<id> or direct HTTP/HTTPS URL to services.jar"
+        required: true
+        type: string
+      api:
+        description: "Android API level (29-37)"
+        required: true
+        default: "34"
+        type: string
+      patches:
+        description: "Comma-separated patch IDs"
+        required: true
+        default: "mock-hide,mock-permission,secure-flag"
+        type: string
+      chat_id:
+        description: "Telegram user chat_id (optional for manual test)"
+        required: false
+        default: ""
+        type: string
+      order_id:
+        description: "Order ID"
+        required: true
+        default: "SMMANUAL"
+        type: string
+
+jobs:
+  patch:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Dependencies & SmaliPatcherReborn CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl jq unzip
+          mkdir -p spr work
+          REL_URL=$(curl -s https://api.github.com/repos/saadnahid7/SmaliPatcherReborn/releases/latest \
+            | jq -r '.assets[] | select(.name == "SmaliPatcherReborn-linux-x64.tar.gz") | .browser_download_url' | head -n1)
+          if [ -z "$REL_URL" ] || [ "$REL_URL" = "null" ]; then
+            REL_URL="https://github.com/saadnahid7/SmaliPatcherReborn/releases/download/v0.5.1-dev/SmaliPatcherReborn-linux-x64.tar.gz"
+          fi
+          curl -fL "$REL_URL" -o spr.tar.gz
+          tar -xzf spr.tar.gz -C spr
+          rm -f spr.tar.gz
+          BIN=$(find spr -maxdepth 3 -type f -name "SmaliPatcherReborn" | head -n1)
+          test -n "$BIN"
+          chmod +x "$BIN"
+          echo "SPR_BIN=$BIN" >> $GITHUB_ENV
+
+      - name: Download services.jar
+        env:
+          JAR_SOURCE: ${{ github.event.inputs.jar_source }}
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          if [[ "$JAR_SOURCE" == tg_file_id:* ]]; then
+            FID="${JAR_SOURCE#tg_file_id:}"
+            FPATH=$(curl -fsS "https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${FID}" | jq -r '.result.file_path')
+            if [ -z "$FPATH" ] || [ "$FPATH" = "null" ]; then
+              echo "ERROR: Gagal mengambil file_path dari Telegram."
+              exit 1
+            fi
+            curl -fL "https://api.telegram.org/file/bot${BOT_TOKEN}/${FPATH}" -o work/services.jar
+          else
+            curl -fL "$JAR_SOURCE" -o work/services.jar
+          fi
+          SIZE=$(stat -c%s work/services.jar)
+          echo "Downloaded services.jar: ${SIZE} bytes"
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "ERROR: services.jar terlalu kecil (< 1 MB / stripped odex)."
+            exit 1
+          fi
+          unzip -t work/services.jar >/dev/null
+
+      - name: Patch services.jar & Package Module
+        env:
+          API: ${{ github.event.inputs.api }}
+          PATCHES: ${{ github.event.inputs.patches }}
+          ORDER_ID: ${{ github.event.inputs.order_id }}
+        run: |
+          "$SPR_BIN" manual --in work/services.jar --api "$API" --patches "$PATCHES"
+          MODZIP=$(find work -maxdepth 2 -type f -name "SmaliPatcherReborn-module-*.zip" | head -n1)
+          if [ -z "$MODZIP" ]; then
+            echo "ERROR: Modul ZIP hasil patch tidak ditemukan."
+            exit 1
+          fi
+          OUTZIP="AuroraX-SmaliPatcher-${ORDER_ID}-API${API}.zip"
+          mv "$MODZIP" "$OUTZIP"
+          ls -lh "$OUTZIP"
+          echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
+
+      - name: Send Module ZIP to Telegram User & Notify Admin
+        env:
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+          ORDER_ID: ${{ github.event.inputs.order_id }}
+          API: ${{ github.event.inputs.api }}
+          PATCHES: ${{ github.event.inputs.patches }}
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+        run: |
+          if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
+            CAP=$(printf '✅ Order Smali Patcher #%s SELESAI!\nAndroid API: %s\nPatch: %s\n\nCara pasang: Flash ZIP ini lewat Magisk / KernelSU / APatch → Reboot.\n⚠️ Selalu siapkan akses disable modul (KSU/TWRP/Safe Mode) sebelum reboot.' \
+              "$ORDER_ID" "$API" "$PATCHES")
+            curl -fsS -F "chat_id=${CHAT_ID}" \
+              -F "document=@${OUTZIP}" \
+              -F "caption=${CAP}" \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
+            if [ -n "$ADMIN_CHAT_ID" ]; then
+              MSG=$(printf '✅ Smali Patcher SUKSES & terkirim!\nOrder: #%s\nAPI: %s | Patch: %s\nFile: %s\nChat ID Pemesan: %s' \
+                "$ORDER_ID" "$API" "$PATCHES" "$OUTZIP" "$CHAT_ID")
+              curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+                -d "chat_id=${ADMIN_CHAT_ID}" \
+                --data-urlencode "text=$MSG" >/dev/null
+            fi
+          fi
+
+      - name: Upload Artifact (Fallback for Manual Runs)
+        if: github.event.inputs.chat_id == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.OUTZIP }}
+          path: ${{ env.OUTZIP }}
+
+      - name: Notify User & Admin on Failure
+        if: failure()
+        env:
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+          ORDER_ID: ${{ github.event.inputs.order_id }}
+          API: ${{ github.event.inputs.api }}
+          PATCHES: ${{ github.event.inputs.patches }}
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+        run: |
+          if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
+            UMSG=$(printf '❌ Patch Smali Order #%s GAGAL (kemungkinan struktur services.jar ROM ini belum cocok atau file tidak valid).\nSilakan hubungi admin untuk pengecekan / refund saldo.' "$ORDER_ID")
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${CHAT_ID}" \
+              --data-urlencode "text=$UMSG" >/dev/null
+          fi
+          if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
+            AMSG=$(printf '❌ Smali Patcher GAGAL Order #%s (API %s | %s).\nChat ID: %s\nLog: %s/%s/actions/runs/%s' \
+              "$ORDER_ID" "$API" "$PATCHES" "$CHAT_ID" \
+              "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${ADMIN_CHAT_ID}" \
+              --data-urlencode "text=$AMSG" >/dev/null
+          fi

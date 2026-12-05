@@ -34,9 +34,30 @@ PRICE_AURORA = 15000
 PRICE_CUSTOM_BRAND = 25000
 PRICE_EXTRACT = 5000
 PRICE_GKI_BRAND = 5000
+PRICE_SMALI = 15000
 PRICE_PRIORITY = 10000
 REFERRAL_PCT = 10
 ALLOWED_PARTS = ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img")
+SMALI_PATCHES = [
+    ("mock-hide", "Mock Location (Hide)"),
+    ("mock-permission", "Mock App (No Dev Opt)"),
+    ("secure-flag", "Allow Screenshot (FLAG_SECURE)"),
+    ("high-volume", "Disable High Volume Warning"),
+    ("gnss-off", "Disable GNSS Updates"),
+    ("overlay-any", "Allow Overlay Any"),
+]
+SMALI_DEFAULT_PATCHES = ["mock-hide", "mock-permission", "secure-flag"]
+SMALI_APIS = [
+    ("37", "Android 17 (API 37)"),
+    ("36", "Android 16 (API 36)"),
+    ("35", "Android 15 (API 35)"),
+    ("34", "Android 14 (API 34)"),
+    ("33", "Android 13 (API 33)"),
+    ("32", "Android 12L (API 32)"),
+    ("31", "Android 12 (API 31)"),
+    ("30", "Android 11 (API 30)"),
+    ("29", "Android 10 (API 29)"),
+]
 
 SAFE_CODENAME = re.compile(r"^[a-z0-9_-]{2,24}$")
 SAFE_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -122,6 +143,18 @@ db.execute(
         user_id INT,
         chat_id INT,
         brand TEXT,
+        amount INT,
+        status TEXT
+    )"""
+)
+db.execute(
+    """CREATE TABLE IF NOT EXISTS smali_orders(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        chat_id INT,
+        jar_source TEXT,
+        api INT,
+        patches TEXT,
         amount INT,
         status TEXT
     )"""
@@ -617,6 +650,58 @@ def trigger_gh_build(oid: str, chat_id: int, repo: str, branch: str, defconfig: 
     return r.status_code == 204, r.status_code
 
 
+def trigger_gh_smali(oid: str, chat_id: int, jar_source: str, api: int, patches: str) -> tuple[bool, int]:
+    r = requests.post(
+        f"https://api.github.com/repos/{GH_REPO}/actions/workflows/smali-patcher.yml/dispatches",
+        headers={
+            "Authorization": f"Bearer {GH_TOKEN}",
+            "Accept": "application/vnd.github+json",
+        },
+        json={
+            "ref": "main",
+            "inputs": {
+                "jar_source": jar_source,
+                "api": str(api),
+                "patches": patches,
+                "chat_id": str(chat_id),
+                "order_id": oid,
+            },
+        },
+        timeout=15,
+    )
+    return r.status_code == 204, r.status_code
+
+
+def upload_large_jar_to_tmpfiles(chat_id: int, msg_id: int, fname: str = "services.jar") -> str:
+    if not (TG_API_ID and TG_API_HASH):
+        raise RuntimeError("File > 20 MB membutuhkan link download (upload dulu ke tmpfiles.org / Google Drive).")
+    from telethon import TelegramClient
+
+    tmp_dir = tempfile.mkdtemp(prefix="spr_")
+    local_path = os.path.join(tmp_dir, fname or "services.jar")
+    try:
+        async def _dl():
+            client = TelegramClient(os.path.join(tmp_dir, "dl"), TG_API_ID, TG_API_HASH)
+            await client.start(bot_token=BOT_TOKEN)
+            try:
+                m = await client.get_messages(chat_id, ids=msg_id)
+                if not m or not m.document:
+                    raise RuntimeError("File tidak ditemukan di pesan Telegram.")
+                await client.download_media(m, file=local_path)
+            finally:
+                await client.disconnect()
+
+        asyncio.run(_dl())
+        with open(local_path, "rb") as f:
+            r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": (fname or "services.jar", f)}, timeout=90)
+        r.raise_for_status()
+        url = r.json()["data"]["url"]
+        tm = re.match(r"https?://tmpfiles\.org/(\d+/.+)", url)
+        return f"https://tmpfiles.org/dl/{tm.group(1)}" if tm else url
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def get_gh_active_runs() -> int:
     hdrs = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
     total = 0
@@ -817,6 +902,7 @@ def build_main_menu(page: int = 0):
         kb.row(*nav)
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
+    kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - Rp{PRICE_SMALI:,}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
     kb.row(
         InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
@@ -825,9 +911,10 @@ def build_main_menu(page: int = 0):
 
     text = (
         "⚡ *AuroraX Kernel Builder*\n"
-        "_Recompile Kernel Android (< 5.10) & Extract Partisi ROM_\n\n"
+        "_Recompile Kernel Android (< 5.10), Smali Patcher & Extract Partisi ROM_\n\n"
         "💰 *Daftar Harga:*\n"
         f"• Extract Partisi ROM `.zip`: `Rp{PRICE_EXTRACT:,}`\n"
+        f"• Smali Patcher (`services.jar`): `Rp{PRICE_SMALI:,}`\n"
         f"• Recompile Brand *AuroraX*: `Rp{PRICE_AURORA:,}`\n"
         f"• Recompile *Custom Brand*: `Rp{PRICE_CUSTOM_BRAND:,}`\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
@@ -1043,6 +1130,33 @@ def pay_with_balance(c):
         user_state.pop(uid, None)
         bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
         deliver_gki_brand_module(oid)
+    elif kind == "smali":
+        row = db.execute(
+            "SELECT user_id, chat_id, jar_source, api, patches, amount, status FROM smali_orders WHERE order_id=?",
+            (oid,),
+        ).fetchone()
+        if not row or row[0] != uid or row[6] != "waiting_payment":
+            return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
+        _, chat_id, jar_source, api, patches, amt, _ = row
+        if get_balance(uid) < amt:
+            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
+        add_balance(uid, -amt)
+        user_state.pop(uid, None)
+        ok, code = trigger_gh_smali(oid, chat_id, jar_source, api, patches)
+        if ok:
+            db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
+            db.commit()
+            bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+            bot.send_message(
+                chat_id,
+                f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order Smali Patcher *#{oid}* (API {api}) sedang diproses di GitHub Actions (±1–2 menit). Modul ZIP akan dikirim otomatis ke sini.",
+                parse_mode="Markdown",
+            )
+            bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Smali Order #{oid} (API {api} | Rp{amt:,}) dari User {uid} mulai diproses.")
+        else:
+            add_balance(uid, amt)
+            bot.answer_callback_query(c.id, f"Gagal trigger server (HTTP {code}), saldo dikembalikan.")
+            bot.send_message(ADMIN_ID, f"[SMALI TRIGGER GAGAL] Order #{oid} HTTP {code}, saldo user {uid} sudah dikembalikan.")
 
 
 @bot.message_handler(commands=["updatebot"])
@@ -1140,6 +1254,207 @@ def cb_extract(c):
     ask_extract_part(c.message.chat.id, c.message.message_id)
 
 
+def ask_smali_upload(chat_id: int, msg_id: int = None):
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    text = (
+        f"🧩 *Smali Patcher (`services.jar`)* — `Rp{PRICE_SMALI:,}`\n"
+        "_Support Android 10–17 | Output langsung Modul ZIP Magisk / KernelSU / APatch (±1–2 menit)._\n\n"
+        "📤 *Langkah 1:* Kirim file `services.jar` langsung ke chat ini, atau kirim link download (Google Drive / `tmpfiles.org`).\n\n"
+        "⚠️ *Syarat File:* Ukuran wajib `>= 1 MB` (sudah deodex / ada `classes.dex`). Bot cek ukuran *gratis* sebelum bayar."
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+def ask_smali_api(chat_id: int, size_mb: float, msg_id: int = None):
+    kb = InlineKeyboardMarkup()
+    for i in range(0, len(SMALI_APIS), 2):
+        row_btns = [
+            InlineKeyboardButton(lbl, callback_data=f"smapi:{api}")
+            for api, lbl in SMALI_APIS[i : i + 2]
+        ]
+        kb.row(*row_btns)
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:smali"))
+    size_str = f"`{size_mb:.2f} MB`" if size_mb > 0 else "_(via Link)_"
+    text = (
+        f"✅ File `services.jar` lolos cek awal ({size_str})!\n\n"
+        "📱 *Langkah 2:* Pilih *versi Android* HP Anda:"
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+def ask_smali_patches(chat_id: int, msg_id: int, st: dict):
+    selected = st.get("patches", list(SMALI_DEFAULT_PATCHES))
+    kb = InlineKeyboardMarkup()
+    for pid, plabel in SMALI_PATCHES:
+        mark = "✅" if pid in selected else "⬜"
+        kb.add(InlineKeyboardButton(f"{mark} {plabel}", callback_data=f"smpatch:{pid}"))
+    kb.add(InlineKeyboardButton(f"🚀 Lanjut Bayar (Rp{PRICE_SMALI:,})", callback_data="smpay:go"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="smback:api"))
+    chosen_txt = ", ".join(f"`{p}`" for p in selected) if selected else "_(belum ada yang dipilih)_"
+    bot.edit_message_text(
+        f"🧩 *Langkah 3: Pilih Patch Smali*\n"
+        f"• Android API: `{st['api']}`\n"
+        f"• Dipilih ({len(selected)}): {chosen_txt}\n\n"
+        "Tap tombol di bawah untuk mencentang/menghapus patch, lalu klik *Lanjut Bayar*:",
+        chat_id,
+        msg_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+@bot.message_handler(commands=["smali"])
+def cmd_smali(msg):
+    user_state[msg.from_user.id] = {"step": "wait_smali_jar"}
+    ask_smali_upload(msg.chat.id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:smali")
+def cb_smali(c):
+    user_state[c.from_user.id] = {"step": "wait_smali_jar"}
+    ask_smali_upload(c.message.chat.id, c.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("smapi:"))
+def cb_smali_api(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or "jar_source" not in st:
+        return bot.answer_callback_query(c.id, "Sesi habis, pilih menu Smali Patcher lagi.")
+    api = int(c.data.split(":")[1])
+    st["api"] = api
+    st["step"] = "smali_pick_patches"
+    if "patches" not in st:
+        st["patches"] = list(SMALI_DEFAULT_PATCHES)
+    bot.answer_callback_query(c.id)
+    ask_smali_patches(c.message.chat.id, c.message.message_id, st)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "smback:api")
+def cb_smali_back_api(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or "jar_source" not in st:
+        return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
+    st["step"] = "smali_pick_api"
+    ask_smali_api(c.message.chat.id, st.get("size_mb", 0.0), c.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("smpatch:"))
+def cb_smali_toggle(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "smali_pick_patches":
+        return bot.answer_callback_query(c.id, "Sesi habis, pilih menu Smali Patcher lagi.")
+    pid = c.data.split(":")[1]
+    valid_ids = {p[0] for p in SMALI_PATCHES}
+    if pid not in valid_ids:
+        return
+    selected = st.setdefault("patches", list(SMALI_DEFAULT_PATCHES))
+    if pid in selected:
+        selected.remove(pid)
+    else:
+        selected.append(pid)
+    bot.answer_callback_query(c.id)
+    ask_smali_patches(c.message.chat.id, c.message.message_id, st)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "smpay:go")
+def cb_smali_pay(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "smali_pick_patches":
+        return bot.answer_callback_query(c.id, "Sesi habis, pilih menu Smali Patcher lagi.")
+    selected = st.get("patches") or []
+    if not selected:
+        return bot.answer_callback_query(c.id, "Pilih minimal 1 patch dulu!", show_alert=True)
+    patches_csv = ",".join(selected)
+    api = int(st["api"])
+    jar_source = st["jar_source"]
+    oid = f"SM{int(time.time()) % 100000}"
+    amt = with_unique_code(PRICE_SMALI)
+    db.execute(
+        "INSERT INTO smali_orders VALUES (?,?,?,?,?,?,?,?)",
+        (oid, uid, c.message.chat.id, jar_source, api, patches_csv, amt, "waiting_payment"),
+    )
+    db.commit()
+    bot.answer_callback_query(c.id, "Membuat order...")
+    uname = c.from_user.username or ""
+    if is_free_tester(uname):
+        user_state.pop(uid, None)
+        ok, code = trigger_gh_smali(oid, c.message.chat.id, jar_source, api, patches_csv)
+        if ok:
+            db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
+            db.commit()
+            return bot.send_message(
+                c.message.chat.id,
+                f"Mode Uji Coba (Gratis) aktif untuk `@{uname}`!\nOrder Smali Patcher *#{oid}* (API {api}) mulai berjalan di GitHub Actions (±1–2 menit).",
+                parse_mode="Markdown",
+            )
+        return bot.send_message(c.message.chat.id, f"Gagal trigger GitHub Actions (HTTP {code}).")
+
+    user_state[uid] = {"step": "wait_smali_proof", "order_id": oid}
+    bal = get_balance(uid)
+    kb = InlineKeyboardMarkup()
+    if bal >= amt:
+        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:smali:{oid}"))
+    with open(QRIS_PATH, "rb") as q:
+        bot.send_photo(
+            c.message.chat.id,
+            q,
+            caption=(
+                f"Order Smali Patcher *#{oid}*\n"
+                f"Android API: `{api}`\n"
+                f"Patch: `{patches_csv}`\n"
+                f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
+                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*).\n"
+                "_Catatan: Selalu siapkan akses disable modul (KSU/TWRP/Safe Mode) sebelum flash._"
+            ),
+            parse_mode="Markdown",
+            reply_markup=kb if bal >= amt else None,
+        )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("smadm:"))
+def smali_admin_action(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    _, act, oid = c.data.split(":")
+    row = db.execute(
+        "SELECT user_id, chat_id, jar_source, api, patches, amount, status FROM smali_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row or row[6] != "waiting_verify":
+        return bot.answer_callback_query(c.id, "Order sudah diproses.")
+    uid, chat_id, jar_source, api, patches, amt, _ = row
+    if act == "no":
+        db.execute("UPDATE smali_orders SET status='rejected' WHERE order_id=?", (oid,))
+        db.commit()
+        bot.send_message(chat_id, f"Order Smali Patcher #{oid} ditolak admin.")
+        return bot.edit_message_caption(f"Order Smali #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
+    reward_referrer(uid, amt)
+    ok, code = trigger_gh_smali(oid, chat_id, jar_source, api, patches)
+    if ok:
+        db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
+        db.commit()
+        bot.send_message(
+            chat_id,
+            f"✅ Pembayaran Order Smali Patcher *#{oid}* diverifikasi! Proses patch berjalan di GitHub Actions (±1–2 menit). Modul ZIP akan dikirim otomatis ke sini.",
+            parse_mode="Markdown",
+        )
+        bot.edit_message_caption(f"Order Smali #{oid} APPROVED & PATCHING...", c.message.chat.id, c.message.message_id)
+    else:
+        bot.send_message(ADMIN_ID, f"Gagal trigger Smali Order #{oid} (HTTP {code}).")
+        bot.answer_callback_query(c.id, f"Gagal trigger GitHub (HTTP {code}).", show_alert=True)
+
+
 @bot.callback_query_handler(func=lambda c: c.data.startswith("expart:"))
 def cb_expart(c):
     part = c.data.split(":", 1)[1]
@@ -1233,6 +1548,42 @@ def handle_document(msg):
     st = user_state.get(uid)
     doc = msg.document
     fname = (doc.file_name or "").lower()
+    if st and st.get("step") == "wait_smali_jar":
+        if not fname.endswith(".jar"):
+            return bot.reply_to(msg, "File harus berekstensi `.jar` (contoh: `services.jar`).", parse_mode="Markdown")
+        fsize = doc.file_size or 0
+        if fsize < 1_000_000:
+            return bot.reply_to(
+                msg,
+                f"❌ Ukuran `{doc.file_name}` hanya `{fsize/1024:.1f} KB` (< 1 MB).\n"
+                "File ini masih *odex/stripped* (kodenya terpisah di `oat/services.vdex`), sehingga *belum didukung*.\n"
+                "_Tidak ada biaya yang dipotong._",
+                parse_mode="Markdown",
+            )
+        if fsize <= 19 * 1024 * 1024:
+            user_state[uid] = {
+                "step": "smali_pick_api",
+                "jar_source": f"tg_file_id:{doc.file_id}",
+                "size_mb": fsize / 1024 / 1024,
+            }
+            return ask_smali_api(msg.chat.id, fsize / 1024 / 1024)
+        wait_m = bot.reply_to(msg, "File > 19 MB terdeteksi, menyiapkan jembatan link sementara untuk GitHub Actions...")
+        try:
+            dl_url = upload_large_jar_to_tmpfiles(msg.chat.id, msg.message_id, doc.file_name or "services.jar")
+        except Exception as e:
+            return bot.edit_message_text(
+                f"Gagal meneruskan file besar otomatis: `{e}`\n\nSilakan upload `services.jar` ke `tmpfiles.org` atau Google Drive, lalu kirim link-nya ke sini.",
+                wait_m.chat.id,
+                wait_m.message_id,
+                parse_mode="Markdown",
+            )
+        user_state[uid] = {
+            "step": "smali_pick_api",
+            "jar_source": dl_url,
+            "size_mb": fsize / 1024 / 1024,
+        }
+        return ask_smali_api(wait_m.chat.id, fsize / 1024 / 1024, wait_m.message_id)
+
     if not (st and st.get("step") == "wait_boot_scan") and not fname.endswith((".img", ".win")):
         return
     wait_m = bot.reply_to(msg, "Memeriksa `boot.img`...", parse_mode="Markdown")
@@ -1510,6 +1861,34 @@ def handle_text(msg):
                 reply_markup=kb if bal >= amt else None,
             )
 
+    if step == "wait_smali_jar":
+        url = txt
+        gm = re.search(r"drive\.google\.com/file/d/([A-Za-z0-9_-]+)", url)
+        if gm:
+            url = f"https://drive.google.com/uc?export=download&id={gm.group(1)}"
+        tm = re.match(r"https?://tmpfiles\.org/(\d+/.+)", url)
+        if tm:
+            url = f"https://tmpfiles.org/dl/{tm.group(1)}"
+        if not is_safe_public_url(url):
+            return bot.reply_to(msg, "Kirim file `services.jar` langsung ke chat ini atau link HTTP/HTTPS publik yang valid.", parse_mode="Markdown")
+        size_mb = 0.0
+        try:
+            hr = requests.head(url, allow_redirects=True, timeout=8)
+            cl = int(hr.headers.get("Content-Length", "0") or "0")
+            ctype = (hr.headers.get("Content-Type") or "").lower()
+            if cl > 0 and "text/html" not in ctype:
+                if cl < 1_000_000:
+                    return bot.reply_to(
+                        msg,
+                        f"❌ Ukuran file di link hanya `{cl/1024:.1f} KB` (< 1 MB / masih odex/stripped).\n_Tidak ada biaya yang dipotong._",
+                        parse_mode="Markdown",
+                    )
+                size_mb = cl / 1024 / 1024
+        except Exception:
+            pass
+        user_state[uid] = {"step": "smali_pick_api", "jar_source": url, "size_mb": size_mb}
+        return ask_smali_api(msg.chat.id, size_mb)
+
     if step == "wait_extract_url":
         if not is_safe_public_url(txt):
             return bot.reply_to(msg, "Link tidak valid. Kirim direct link HTTP/HTTPS file ROM `.zip`.", parse_mode="Markdown")
@@ -1657,6 +2036,26 @@ def recv_proof(msg):
         )
         bot.send_photo(ADMIN_ID, msg.photo[-1].file_id, caption=f"Bukti Bayar Modul Brand #{oid}\nUser: {uid}\nBrand: {row[0]}\nTotal: Rp{row[1]:,}", reply_markup=kb)
         return bot.reply_to(msg, f"Bukti transfer Order Modul Brand #{oid} diterima. Menunggu verifikasi admin.")
+    if st.get("step") == "wait_smali_proof":
+        oid = st["order_id"]
+        user_state.pop(uid, None)
+        row = db.execute("SELECT api, patches, amount FROM smali_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row:
+            return
+        db.execute("UPDATE smali_orders SET status='waiting_verify' WHERE order_id=?", (oid,))
+        db.commit()
+        kb = InlineKeyboardMarkup()
+        kb.row(
+            InlineKeyboardButton("Approve & Patch", callback_data=f"smadm:ok:{oid}"),
+            InlineKeyboardButton("Tolak", callback_data=f"smadm:no:{oid}"),
+        )
+        bot.send_photo(
+            ADMIN_ID,
+            msg.photo[-1].file_id,
+            caption=f"Bukti Bayar Smali Patcher #{oid}\nUser: {uid}\nAPI: {row[0]}\nPatch: {row[1]}\nTotal: Rp{row[2]:,}",
+            reply_markup=kb,
+        )
+        return bot.reply_to(msg, f"Bukti transfer Order Smali Patcher #{oid} diterima. Menunggu verifikasi admin.")
     if st.get("step") == "wait_extract_proof":
         oid = st["order_id"]
         user_state.pop(uid, None)
