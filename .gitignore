@@ -6,4 +6,3 @@
 *.img
 __pycache__/
 venv/
-bot.py
