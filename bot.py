@@ -1,6 +1,7 @@
 import asyncio
 import glob
 import gzip
+import io
 import os
 import re
 import shutil
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import zipfile
 import zlib
 import requests
 import telebot
@@ -28,6 +30,9 @@ TG_API_HASH = os.environ.get("TG_API_HASH", "")
 PRICE_AURORA = 15000
 PRICE_CUSTOM_BRAND = 25000
 PRICE_EXTRACT = 5000
+PRICE_GKI_BRAND = 5000
+PRICE_PRIORITY = 10000
+REFERRAL_PCT = 10
 ALLOWED_PARTS = ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img")
 
 SAFE_CODENAME = re.compile(r"^[a-z0-9_-]{2,24}$")
@@ -92,6 +97,36 @@ db.execute(
         status TEXT
     )"""
 )
+db.execute(
+    """CREATE TABLE IF NOT EXISTS wallets(
+        user_id INT PRIMARY KEY,
+        balance INT DEFAULT 0,
+        referred_by INT DEFAULT 0
+    )"""
+)
+db.execute(
+    """CREATE TABLE IF NOT EXISTS topups(
+        topup_id TEXT PRIMARY KEY,
+        user_id INT,
+        chat_id INT,
+        amount INT,
+        status TEXT
+    )"""
+)
+db.execute(
+    """CREATE TABLE IF NOT EXISTS brand_orders(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        chat_id INT,
+        brand TEXT,
+        amount INT,
+        status TEXT
+    )"""
+)
+try:
+    db.execute("ALTER TABLE orders_v3 ADD COLUMN priority INT DEFAULT 0")
+except sqlite3.OperationalError:
+    pass
 for row in DEFAULT_CATALOG:
     db.execute("INSERT OR IGNORE INTO catalog VALUES (?,?,?,?,?,?)", row)
     db.execute("UPDATE catalog SET label=? WHERE codename=?", (row[1], row[0]))
@@ -426,6 +461,123 @@ def run_fcetool_job(oid: str):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def ensure_wallet(user_id: int, referred_by: int = 0):
+    row = db.execute("SELECT balance, referred_by FROM wallets WHERE user_id=?", (user_id,)).fetchone()
+    if not row:
+        ref = referred_by if (referred_by and referred_by != user_id) else 0
+        db.execute("INSERT INTO wallets VALUES (?,?,?)", (user_id, 0, ref))
+        db.commit()
+
+
+def get_balance(user_id: int) -> int:
+    ensure_wallet(user_id)
+    row = db.execute("SELECT balance FROM wallets WHERE user_id=?", (user_id,)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def add_balance(user_id: int, delta: int):
+    ensure_wallet(user_id)
+    db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (delta, user_id))
+    db.commit()
+
+
+def reward_referrer(user_id: int, paid_amount: int):
+    row = db.execute("SELECT referred_by FROM wallets WHERE user_id=?", (user_id,)).fetchone()
+    if not row or not row[0]:
+        return
+    ref_id = int(row[0])
+    bonus = (paid_amount * REFERRAL_PCT) // 100
+    if bonus > 0:
+        add_balance(ref_id, bonus)
+        try:
+            bot.send_message(
+                ref_id,
+                f"🎉 Bonus Referral *+Rp{bonus:,}* masuk ke saldo Anda dari transaksi teman yang Anda undang!",
+                parse_mode="Markdown",
+            )
+        except Exception:
+            pass
+
+
+def build_gki_brand_zip_bytes(brand: str) -> bytes:
+    safe_id = re.sub(r"[^a-z0-9_]", "_", brand.lower())
+    module_prop = (
+        f"id=brand_{safe_id}\n"
+        f"name={brand} Kernel Brand\n"
+        "version=v1.0\n"
+        "versionCode=1\n"
+        f"author={brand}\n"
+        f"description=Displays {brand} kernel brand in About Phone (/proc/version) and SUSFS uname safely without modifying boot.img.\n"
+    )
+    updater_script = "#MAGISK\n"
+    update_binary = (
+        "#!/sbin/sh\numask 022\nui_print() { echo \"$1\"; }\n"
+        "OUTFD=$2\nZIPFILE=$3\nmount /data 2>/dev/null\n"
+        ". /data/adb/magisk/util_functions.sh\ninstall_module\nexit 0\n"
+    )
+    customize_sh = (
+        f"ui_print \"- Installing {brand} Kernel Brand...\"\n"
+        "set_perm \"$MODPATH/service.sh\" 0 0 0755\n"
+    )
+    service_sh = f"""#!/system/bin/sh
+sleep 3
+ORIG="$(cat /proc/version 2>/dev/null)"
+[ -z "$ORIG" ] && exit 0
+KVER="$(printf '%s' "$ORIG" | sed -n 's/^Linux version \\([0-9][0-9]*\\.[0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p')"
+[ -z "$KVER" ] && KVER="6.1.0"
+BRANDED="$(printf '%s' "$ORIG" | sed -E "s/^(Linux version )[0-9]+\\.[0-9]+\\.[0-9]+[^ ]*/\\1${{KVER}}-{brand}/; s/\\([^ )]+@[^ )]+\\)/({brand}@Build)/")"
+TARGET="/dev/.brand_{safe_id}_ver"
+printf '%s\\n' "$BRANDED" > "$TARGET"
+chmod 0444 "$TARGET"
+chcon --reference=/proc/version "$TARGET" 2>/dev/null || chcon u:object_r:proc_version:s0 "$TARGET" 2>/dev/null || true
+umount /proc/version 2>/dev/null || true
+mount -o bind "$TARGET" /proc/version 2>/dev/null || true
+for b in /data/adb/ksu/bin/ksu_susfs /data/adb/ap/bin/ksu_susfs "$(command -v ksu_susfs 2>/dev/null)"; do
+    if [ -n "$b" ] && [ -x "$b" ]; then
+        "$b" set_uname "${{KVER}}-{brand}" "default" 2>/dev/null || true
+        break
+    fi
+done
+"""
+    buf = io.BytesIO()
+    files = {
+        "module.prop": (module_prop, 0o644),
+        "customize.sh": (customize_sh, 0o644),
+        "service.sh": (service_sh, 0o755),
+        "META-INF/com/google/android/updater-script": (updater_script, 0o644),
+        "META-INF/com/google/android/update-binary": (update_binary, 0o755),
+    }
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for name, (content, mode) in files.items():
+            zi = zipfile.ZipInfo(name)
+            zi.external_attr = (mode & 0xFFFF) << 16
+            z.writestr(zi, content.replace("\r\n", "\n").encode("utf-8"))
+    return buf.getvalue()
+
+
+def deliver_gki_brand_module(oid: str):
+    row = db.execute("SELECT user_id, chat_id, brand, amount FROM brand_orders WHERE order_id=?", (oid,)).fetchone()
+    if not row:
+        return
+    uid, chat_id, brand, amt = row
+    zip_bytes = build_gki_brand_zip_bytes(brand)
+    bio = io.BytesIO(zip_bytes)
+    bio.name = f"{brand}-Kernel-Brand.zip"
+    bot.send_document(
+        chat_id,
+        bio,
+        caption=(
+            f"Order *#{oid}* SELESAI!\n"
+            f"Modul ZIP Custom Brand *{brand}* (aman untuk GKI 5.10–6.12 LKM).\n"
+            "Install lewat FinaSU / KernelSU / FolkPatch / Magisk → Modules → Reboot."
+        ),
+        parse_mode="Markdown",
+    )
+    db.execute("UPDATE brand_orders SET status='done' WHERE order_id=?", (oid,))
+    db.commit()
+    bot.send_message(ADMIN_ID, f"✅ Modul Brand GKI terkirim! Order #{oid} | Brand: {brand} | User: {uid}")
+
+
 def is_free_tester(username: str) -> bool:
     if not username:
         return False
@@ -494,7 +646,7 @@ def process_queue_once() -> bool:
         return False
     row = db.execute(
         "SELECT order_id, chat_id, label, repo, branch, defconfig, image, mode, brand "
-        "FROM orders_v3 WHERE status='queued' ORDER BY rowid ASC LIMIT 1"
+        "FROM orders_v3 WHERE status='queued' ORDER BY COALESCE(priority, 0) DESC, rowid ASC LIMIT 1"
     ).fetchone()
     if not row:
         return False
@@ -524,12 +676,12 @@ def queue_worker():
 
 def send_qris_for_order(oid: str, username: str = ""):
     row = db.execute(
-        "SELECT user_id, chat_id, label, repo, branch, defconfig, image, mode, brand, amount FROM orders_v3 WHERE order_id=?",
+        "SELECT user_id, chat_id, label, repo, branch, defconfig, image, mode, brand, amount, COALESCE(priority, 0) FROM orders_v3 WHERE order_id=?",
         (oid,),
     ).fetchone()
     if not row:
         return
-    uid, chat_id, label, repo, branch, defconfig, image, mode, brand, amt = row
+    uid, chat_id, label, repo, branch, defconfig, image, mode, brand, amt, prio = row
     if not username:
         try:
             username = bot.get_chat(chat_id).username or ""
@@ -551,6 +703,11 @@ def send_qris_for_order(oid: str, username: str = ""):
     db.execute("UPDATE orders_v3 SET status='waiting_payment' WHERE order_id=?", (oid,))
     db.commit()
     user_state[uid] = {"step": "wait_proof", "order_id": oid}
+    bal = get_balance(uid)
+    kb = InlineKeyboardMarkup()
+    if bal >= amt:
+        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:build:{oid}"))
+    prio_txt = "⚡ Fast Track" if prio else "Reguler"
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(
             chat_id,
@@ -558,12 +715,13 @@ def send_qris_for_order(oid: str, username: str = ""):
             caption=(
                 f"Order *#{oid}* siap diproses!\n"
                 f"Device: {label}\n"
-                f"Mode: *{mode.upper()}*\n"
+                f"Mode: *{mode.upper()}* | Jalur: *{prio_txt}*\n"
                 f"Brand: *{brand}*\n"
-                f"Total: *Rp{amt:,}*\n\n"
-                "Silakan scan QRIS di atas lalu *kirim foto bukti transfer* ke chat ini."
+                f"Total: *Rp{amt:,}* (Saldo Anda: `Rp{bal:,}`)\n\n"
+                "Scan QRIS lalu *kirim foto bukti transfer*, atau klik *Bayar Pakai Saldo* jika saldo cukup."
             ),
             parse_mode="Markdown",
+            reply_markup=kb if bal >= amt else None,
         )
 
 
@@ -572,7 +730,7 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
     has_repo = bool(st.get("repo"))
     status = "waiting_payment" if has_repo else "waiting_repo"
     db.execute(
-        "INSERT INTO orders_v3 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO orders_v3 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             oid,
             uid,
@@ -588,6 +746,7 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
             st["brand"],
             st["amount"],
             status,
+            int(st.get("priority", 0)),
         ),
     )
     db.commit()
@@ -650,16 +809,24 @@ def build_main_menu(page: int = 0):
         kb.row(*nav)
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
-    kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
-    kb.add(InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"))
+    kb.row(
+        InlineKeyboardButton(f"📦 Extract ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"),
+        InlineKeyboardButton(f"🏷️ Brand GKI - Rp{PRICE_GKI_BRAND:,}", callback_data="tool:gkibrand"),
+    )
+    kb.row(
+        InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
+        InlineKeyboardButton("💰 Saldo & Referral", callback_data="tool:wallet"),
+    )
 
     text = (
         "⚡ *AuroraX Kernel Builder*\n"
-        "_Recompile Kernel Android (< 5.10) — FolkPatch & KernelSU-Next_\n\n"
+        "_Recompile Kernel Android (< 5.10) & Tools GKI_\n\n"
         "💰 *Daftar Harga:*\n"
         f"• Extract Partisi ROM `.zip`: `Rp{PRICE_EXTRACT:,}`\n"
+        f"• Modul Custom Brand GKI: `Rp{PRICE_GKI_BRAND:,}`\n"
         f"• Recompile Brand *AuroraX*: `Rp{PRICE_AURORA:,}`\n"
-        f"• Recompile *Custom Brand*: `Rp{PRICE_CUSTOM_BRAND:,}`\n\n"
+        f"• Recompile *Custom Brand*: `Rp{PRICE_CUSTOM_BRAND:,}`\n"
+        f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
         f"📱 *Pilih Device* _(Halaman {page + 1}/{total_pages})_:"
     )
     return text, kb
@@ -691,11 +858,196 @@ def ask_brand(chat_id: int, msg_id: int, st: dict):
     )
 
 
+def ask_priority(chat_id: int, st: dict, msg_id: int = None):
+    base = st["base_amount"]
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"🐢 Antrean Reguler - Rp{base:,}", callback_data="prio:0"))
+    kb.add(InlineKeyboardButton(f"⚡ Fast Track (Prioritas #1) - Rp{base + PRICE_PRIORITY:,}", callback_data="prio:1"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
+    text = f"Target: *{st['label']}*\nMode: *{st['mode'].upper()}* | Brand: *{st['brand']}*\n\nPilih jalur antrean build:"
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
 @bot.message_handler(commands=["start", "kernel"])
 def menu(msg):
-    user_state.pop(msg.from_user.id, None)
+    uid = msg.from_user.id
+    user_state.pop(uid, None)
+    ref_id = 0
+    parts = msg.text.split()
+    if len(parts) == 2 and parts[1].startswith("ref_"):
+        try:
+            ref_id = int(parts[1][4:])
+        except ValueError:
+            ref_id = 0
+    ensure_wallet(uid, ref_id)
     text, kb = build_main_menu(0)
     bot.reply_to(msg, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:wallet")
+def cb_wallet(c):
+    uid = c.from_user.id
+    bal = get_balance(uid)
+    me = bot.get_me().username
+    ref_link = f"https://t.me/{me}?start=ref_{uid}"
+    kb = InlineKeyboardMarkup()
+    kb.row(
+        InlineKeyboardButton("Top-Up Rp25.000", callback_data="topup:25000"),
+        InlineKeyboardButton("Top-Up Rp50.000", callback_data="topup:50000"),
+    )
+    kb.add(InlineKeyboardButton("Top-Up Rp100.000", callback_data="topup:100000"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    bot.edit_message_text(
+        f"💰 *Saldo & Program Referral*\n\n"
+        f"• Saldo Anda saat ini: *Rp{bal:,}*\n"
+        f"• Pembayaran pakai saldo berjalan *otomatis 24/7* tanpa tunggu verifikasi.\n\n"
+        f"🤝 *Komisi Referral {REFERRAL_PCT}%:*\n"
+        f"Bagikan link Anda di bawah; setiap teman Top-Up/Order, Anda otomatis dapat saldo *{REFERRAL_PCT}%*!\n"
+        f"`{ref_link}`",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("topup:"))
+def cb_topup(c):
+    uid = c.from_user.id
+    amt = int(c.data.split(":")[1])
+    if amt not in (25000, 50000, 100000):
+        return
+    tid = f"TP{int(time.time()) % 100000}"
+    db.execute("INSERT INTO topups VALUES (?,?,?,?,?)", (tid, uid, c.message.chat.id, amt, "waiting_payment"))
+    db.commit()
+    user_state[uid] = {"step": "wait_topup_proof", "topup_id": tid}
+    bot.answer_callback_query(c.id, "Membuat tagihan Top-Up...")
+    with open(QRIS_PATH, "rb") as q:
+        bot.send_photo(
+            c.message.chat.id,
+            q,
+            caption=f"Top-Up Saldo *#{tid}*\nNominal: *Rp{amt:,}*\n\nSilakan scan QRIS lalu *kirim foto bukti transfer* ke chat ini.",
+            parse_mode="Markdown",
+        )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("tpadm:"))
+def topup_admin_cb(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    _, act, tid = c.data.split(":")
+    row = db.execute("SELECT user_id, chat_id, amount, status FROM topups WHERE topup_id=?", (tid,)).fetchone()
+    if not row or row[3] != "waiting_verify":
+        return bot.answer_callback_query(c.id, "Top-Up sudah diproses.")
+    uid, chat_id, amt, _ = row
+    if act == "no":
+        db.execute("UPDATE topups SET status='rejected' WHERE topup_id=?", (tid,))
+        db.commit()
+        bot.send_message(chat_id, f"Top-Up #{tid} ditolak admin.")
+        return bot.edit_message_caption(f"Top-Up #{tid} DITOLAK.", c.message.chat.id, c.message.message_id)
+    db.execute("UPDATE topups SET status='done' WHERE topup_id=?", (tid,))
+    db.commit()
+    add_balance(uid, amt)
+    reward_referrer(uid, amt)
+    bot.send_message(chat_id, f"✅ Top-Up *#{tid}* sebesar *Rp{amt:,}* berhasil! Saldo Anda sekarang: *Rp{get_balance(uid):,}*.", parse_mode="Markdown")
+    bot.edit_message_caption(f"Top-Up #{tid} APPROVED (+Rp{amt:,}).", c.message.chat.id, c.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:gkibrand")
+def cb_gkibrand(c):
+    user_state[c.from_user.id] = {"step": "wait_gki_brand"}
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    bot.edit_message_text(
+        f"🏷️ *Generator Modul Custom Brand GKI* (`Rp{PRICE_GKI_BRAND:,}`)\n"
+        "_Aman 100% untuk GKI 5.10–6.12 LKM (tanpa edit boot.img)._\n\n"
+        "Ketik *nama brand* yang diinginkan (2-24 karakter: huruf, angka, `-`, `_`, `.`):",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("bradm:"))
+def brand_admin_cb(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    _, act, oid = c.data.split(":")
+    row = db.execute("SELECT user_id, chat_id, amount, status FROM brand_orders WHERE order_id=?", (oid,)).fetchone()
+    if not row or row[3] != "waiting_verify":
+        return bot.answer_callback_query(c.id, "Order sudah diproses.")
+    uid, chat_id, amt, _ = row
+    if act == "no":
+        db.execute("UPDATE brand_orders SET status='rejected' WHERE order_id=?", (oid,))
+        db.commit()
+        bot.send_message(chat_id, f"Order Modul Brand #{oid} ditolak admin.")
+        return bot.edit_message_caption(f"Order Modul Brand #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
+    reward_referrer(uid, amt)
+    bot.edit_message_caption(f"Order Modul Brand #{oid} APPROVED & SENT.", c.message.chat.id, c.message.message_id)
+    deliver_gki_brand_module(oid)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("paybal:"))
+def pay_with_balance(c):
+    uid = c.from_user.id
+    _, kind, oid = c.data.split(":")
+    if kind == "build":
+        row = db.execute("SELECT user_id, chat_id, amount, status FROM orders_v3 WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[0] != uid or row[3] != "waiting_payment":
+            return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
+        _, chat_id, amt, _ = row
+        if get_balance(uid) < amt:
+            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
+        add_balance(uid, -amt)
+        user_state.pop(uid, None)
+        _, state = enqueue_build(oid)
+        bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+        if state.startswith("queued:"):
+            bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
+        bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Order #{oid} (Rp{amt:,}) dari User {uid} otomatis masuk antrean/build.")
+    elif kind == "extract":
+        row = db.execute("SELECT user_id, chat_id, amount, status FROM extract_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[0] != uid or row[3] != "waiting_payment":
+            return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
+        _, chat_id, amt, _ = row
+        if get_balance(uid) < amt:
+            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
+        add_balance(uid, -amt)
+        user_state.pop(uid, None)
+        db.execute("UPDATE extract_orders SET status='extracting' WHERE order_id=?", (oid,))
+        db.commit()
+        bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+        threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
+    elif kind == "brand":
+        row = db.execute("SELECT user_id, chat_id, amount, status FROM brand_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[0] != uid or row[3] != "waiting_payment":
+            return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
+        _, chat_id, amt, _ = row
+        if get_balance(uid) < amt:
+            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
+        add_balance(uid, -amt)
+        user_state.pop(uid, None)
+        bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+        deliver_gki_brand_module(oid)
+
+
+@bot.message_handler(commands=["addsaldo"])
+def cmd_addsaldo(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    parts = msg.text.split()
+    if len(parts) != 3:
+        return bot.reply_to(msg, "Format: `/addsaldo user_id nominal`", parse_mode="Markdown")
+    try:
+        tid, amt = int(parts[1]), int(parts[2])
+    except ValueError:
+        return bot.reply_to(msg, "user_id dan nominal harus angka.")
+    add_balance(tid, amt)
+    bot.reply_to(msg, f"Saldo user `{tid}` ditambah `Rp{amt:,}` → total `Rp{get_balance(tid):,}`.", parse_mode="Markdown")
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "noop")
@@ -773,17 +1125,18 @@ def extract_admin_action(c):
         return
     _, act, oid = c.data.split(":")
     row = db.execute(
-        "SELECT chat_id, part_name, status FROM extract_orders WHERE order_id=?",
+        "SELECT user_id, chat_id, part_name, amount, status FROM extract_orders WHERE order_id=?",
         (oid,),
     ).fetchone()
-    if not row or row[2] != "waiting_verify":
+    if not row or row[4] != "waiting_verify":
         return bot.answer_callback_query(c.id, "Order sudah diproses.")
-    chat_id, part_name, _ = row
+    uid, chat_id, part_name, amt, _ = row
     if act == "no":
         db.execute("UPDATE extract_orders SET status='rejected' WHERE order_id=?", (oid,))
         db.commit()
         bot.send_message(chat_id, f"Order Extract #{oid} ditolak admin.")
         return bot.edit_message_caption(f"Order Extract #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
+    reward_referrer(uid, amt)
     db.execute("UPDATE extract_orders SET status='extracting' WHERE order_id=?", (oid,))
     db.commit()
     bot.edit_message_caption(f"Order Extract #{oid} APPROVED & EXTRACTING...", c.message.chat.id, c.message.message_id)
@@ -1047,11 +1400,11 @@ def pick_brand_cb(c):
     choice = c.data.split(":")[1]
     if choice == "aurora":
         st["brand"] = "AuroraX"
-        st["amount"] = PRICE_AURORA
-        bot.answer_callback_query(c.id, "Memproses order...")
-        create_order_and_proceed(uid, c.message.chat.id, st, c.from_user.username or "")
+        st["base_amount"] = PRICE_AURORA
+        st["step"] = "pick_prio"
+        ask_priority(c.message.chat.id, st, c.message.message_id)
     elif choice == "custom":
-        st["amount"] = PRICE_CUSTOM_BRAND
+        st["base_amount"] = PRICE_CUSTOM_BRAND
         st["step"] = "custom_brand_input"
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
@@ -1064,6 +1417,19 @@ def pick_brand_cb(c):
         )
 
 
+@bot.callback_query_handler(func=lambda c: c.data.startswith("prio:"))
+def pick_prio_cb(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "pick_prio":
+        return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
+    prio = int(c.data.split(":")[1])
+    st["priority"] = 1 if prio == 1 else 0
+    st["amount"] = st["base_amount"] + (PRICE_PRIORITY if st["priority"] else 0)
+    bot.answer_callback_query(c.id, "Memproses order...")
+    create_order_and_proceed(uid, c.message.chat.id, st, c.from_user.username or "")
+
+
 @bot.message_handler(content_types=["text"])
 def handle_text(msg):
     if msg.text.startswith("/"):
@@ -1074,6 +1440,31 @@ def handle_text(msg):
         return
     txt = msg.text.strip()
     step = st.get("step")
+
+    if step == "wait_gki_brand":
+        if not SAFE_BRAND.match(txt):
+            return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
+        oid = f"BR{int(time.time()) % 100000}"
+        db.execute("INSERT INTO brand_orders VALUES (?,?,?,?,?,?)", (oid, uid, msg.chat.id, txt, PRICE_GKI_BRAND, "waiting_payment"))
+        db.commit()
+        uname = msg.from_user.username or ""
+        if is_free_tester(uname):
+            user_state.pop(uid, None)
+            deliver_gki_brand_module(oid)
+            return
+        user_state[uid] = {"step": "wait_brand_proof", "order_id": oid}
+        bal = get_balance(uid)
+        kb = InlineKeyboardMarkup()
+        if bal >= PRICE_GKI_BRAND:
+            kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:brand:{oid}"))
+        with open(QRIS_PATH, "rb") as q:
+            return bot.send_photo(
+                msg.chat.id,
+                q,
+                caption=f"Order Modul Brand GKI *#{oid}*\nBrand: *{txt}*\nTotal: *Rp{PRICE_GKI_BRAND:,}* (Saldo: `Rp{bal:,}`)\n\nScan QRIS lalu kirim bukti transfer, atau klik *Bayar Pakai Saldo*.",
+                parse_mode="Markdown",
+                reply_markup=kb if bal >= PRICE_GKI_BRAND else None,
+            )
 
     if step == "wait_extract_url":
         if not is_safe_public_url(txt):
@@ -1094,6 +1485,10 @@ def handle_text(msg):
             threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
             return
         user_state[uid] = {"step": "wait_extract_proof", "order_id": oid}
+        bal = get_balance(uid)
+        kb = InlineKeyboardMarkup()
+        if bal >= PRICE_EXTRACT:
+            kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:extract:{oid}"))
         with open(QRIS_PATH, "rb") as q:
             return bot.send_photo(
                 msg.chat.id,
@@ -1101,10 +1496,11 @@ def handle_text(msg):
                 caption=(
                     f"Order Extract *#{oid}*\n"
                     f"Partisi: *`{part_name}`*\n"
-                    f"Total: *Rp{PRICE_EXTRACT:,}*\n\n"
-                    "Silakan scan QRIS di atas lalu *kirim foto bukti transfer* ke chat ini."
+                    f"Total: *Rp{PRICE_EXTRACT:,}* (Saldo: `Rp{bal:,}`)\n\n"
+                    "Scan QRIS lalu kirim foto bukti transfer, atau klik *Bayar Pakai Saldo*."
                 ),
                 parse_mode="Markdown",
+                reply_markup=kb if bal >= PRICE_EXTRACT else None,
             )
 
     if step == "wait_boot_scan":
@@ -1176,7 +1572,8 @@ def handle_text(msg):
         if not SAFE_BRAND.match(txt):
             return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
         st["brand"] = txt
-        return create_order_and_proceed(uid, msg.chat.id, st, msg.from_user.username or "")
+        st["step"] = "pick_prio"
+        return ask_priority(msg.chat.id, st)
 
 
 @bot.message_handler(content_types=["photo"])
@@ -1185,6 +1582,36 @@ def recv_proof(msg):
     st = user_state.get(uid)
     if not st:
         return
+    if st.get("step") == "wait_topup_proof":
+        tid = st["topup_id"]
+        user_state.pop(uid, None)
+        row = db.execute("SELECT amount FROM topups WHERE topup_id=?", (tid,)).fetchone()
+        if not row:
+            return
+        db.execute("UPDATE topups SET status='waiting_verify' WHERE topup_id=?", (tid,))
+        db.commit()
+        kb = InlineKeyboardMarkup()
+        kb.row(
+            InlineKeyboardButton("Approve Top-Up", callback_data=f"tpadm:ok:{tid}"),
+            InlineKeyboardButton("Tolak", callback_data=f"tpadm:no:{tid}"),
+        )
+        bot.send_photo(ADMIN_ID, msg.photo[-1].file_id, caption=f"Bukti Top-Up #{tid}\nUser: {uid}\nNominal: Rp{row[0]:,}", reply_markup=kb)
+        return bot.reply_to(msg, f"Bukti Top-Up #{tid} diterima. Menunggu verifikasi admin.")
+    if st.get("step") == "wait_brand_proof":
+        oid = st["order_id"]
+        user_state.pop(uid, None)
+        row = db.execute("SELECT brand, amount FROM brand_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row:
+            return
+        db.execute("UPDATE brand_orders SET status='waiting_verify' WHERE order_id=?", (oid,))
+        db.commit()
+        kb = InlineKeyboardMarkup()
+        kb.row(
+            InlineKeyboardButton("Approve & Kirim ZIP", callback_data=f"bradm:ok:{oid}"),
+            InlineKeyboardButton("Tolak", callback_data=f"bradm:no:{oid}"),
+        )
+        bot.send_photo(ADMIN_ID, msg.photo[-1].file_id, caption=f"Bukti Bayar Modul Brand #{oid}\nUser: {uid}\nBrand: {row[0]}\nTotal: Rp{row[1]:,}", reply_markup=kb)
+        return bot.reply_to(msg, f"Bukti transfer Order Modul Brand #{oid} diterima. Menunggu verifikasi admin.")
     if st.get("step") == "wait_extract_proof":
         oid = st["order_id"]
         user_state.pop(uid, None)
@@ -1272,19 +1699,20 @@ def admin_action(c):
         return
     _, act, oid = c.data.split(":")
     row = db.execute(
-        "SELECT chat_id, repo, branch, defconfig, image, mode, brand, status FROM orders_v3 WHERE order_id=?",
+        "SELECT user_id, chat_id, repo, branch, defconfig, image, mode, brand, amount, status FROM orders_v3 WHERE order_id=?",
         (oid,),
     ).fetchone()
-    if not row or row[7] != "waiting_verify":
+    if not row or row[9] != "waiting_verify":
         return bot.answer_callback_query(c.id, "Order sudah diproses.")
 
-    chat_id, repo, branch, defconfig, image, mode, brand, _ = row
+    uid, chat_id, repo, branch, defconfig, image, mode, brand, amt, _ = row
     if act == "no":
         db.execute("UPDATE orders_v3 SET status='rejected' WHERE order_id=?", (oid,))
         db.commit()
         bot.send_message(chat_id, f"Order #{oid} ditolak admin. Silakan hubungi admin jika ada kekeliruan.")
         return bot.edit_message_caption(f"Order #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
 
+    reward_referrer(uid, amt)
     _, state = enqueue_build(oid)
     if state.startswith("queued:"):
         pos = state.split(":")[1]
