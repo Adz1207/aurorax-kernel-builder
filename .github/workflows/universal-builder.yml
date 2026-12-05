@@ -193,14 +193,12 @@ jobs:
               -F "caption=Order #${{ github.event.inputs.order_id }} SELESAI! (${{ github.event.inputs.brand }} / ${{ github.event.inputs.mode }}). Selalu backup boot.img asli sebelum flash." \
               "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendDocument"
             if [ -n "${{ secrets.ADMIN_CHAT_ID }}" ]; then
+              MSG=$(printf '✅ Build SUKSES & ZIP terkirim ke pemesan!\nOrder: #%s\nRepo: %s (%s)\nMode: %s | Brand: %s\nFile: %s\nChat ID Pemesan: %s' \
+                "${{ github.event.inputs.order_id }}" "${{ github.event.inputs.repo }}" "${{ github.event.inputs.branch }}" \
+                "${{ github.event.inputs.mode }}" "${{ github.event.inputs.brand }}" "$OUTZIP" "${{ github.event.inputs.chat_id }}")
               curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
                 -d "chat_id=${{ secrets.ADMIN_CHAT_ID }}" \
-                --data-urlencode "text=✅ Build SUKSES & ZIP terkirim ke pemesan!
-Order: #${{ github.event.inputs.order_id }}
-Repo: ${{ github.event.inputs.repo }} (${{ github.event.inputs.branch }})
-Mode: ${{ github.event.inputs.mode }} | Brand: ${{ github.event.inputs.brand }}
-File: $OUTZIP
-Chat ID Pemesan: ${{ github.event.inputs.chat_id }}"
+                --data-urlencode "text=$MSG"
             fi
           fi
 
