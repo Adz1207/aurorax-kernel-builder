@@ -4,6 +4,7 @@ import gzip
 import io
 import os
 import py_compile
+import random
 import re
 import shutil
 import sqlite3
@@ -463,6 +464,10 @@ def run_fcetool_job(oid: str):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def with_unique_code(base_amount: int) -> int:
+    return base_amount + random.randint(101, 999)
+
+
 def ensure_wallet(user_id: int, referred_by: int = 0):
     row = db.execute("SELECT balance, referred_by FROM wallets WHERE user_id=?", (user_id,)).fetchone()
     if not row:
@@ -719,8 +724,9 @@ def send_qris_for_order(oid: str, username: str = ""):
                 f"Device: {label}\n"
                 f"Mode: *{mode.upper()}* | Jalur: *{prio_txt}*\n"
                 f"Brand: *{brand}*\n"
-                f"Total: *Rp{amt:,}* (Saldo Anda: `Rp{bal:,}`)\n\n"
-                "Scan QRIS lalu *kirim foto bukti transfer*, atau klik *Bayar Pakai Saldo* jika saldo cukup."
+                f"Total Bayar (termasuk kode unik): *Rp{amt:,}*\n"
+                f"Saldo Anda: `Rp{bal:,}`\n\n"
+                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer (atau klik *Bayar Pakai Saldo*)."
             ),
             parse_mode="Markdown",
             reply_markup=kb if bal >= amt else None,
@@ -919,9 +925,10 @@ def cb_wallet(c):
 @bot.callback_query_handler(func=lambda c: c.data.startswith("topup:"))
 def cb_topup(c):
     uid = c.from_user.id
-    amt = int(c.data.split(":")[1])
-    if amt not in (25000, 50000, 100000):
+    base_amt = int(c.data.split(":")[1])
+    if base_amt not in (25000, 50000, 100000):
         return
+    amt = with_unique_code(base_amt)
     tid = f"TP{int(time.time()) % 100000}"
     db.execute("INSERT INTO topups VALUES (?,?,?,?,?)", (tid, uid, c.message.chat.id, amt, "waiting_payment"))
     db.commit()
@@ -931,7 +938,12 @@ def cb_topup(c):
         bot.send_photo(
             c.message.chat.id,
             q,
-            caption=f"Top-Up Saldo *#{tid}*\nNominal: *Rp{amt:,}*\n\nSilakan scan QRIS lalu *kirim foto bukti transfer* ke chat ini.",
+            caption=(
+                f"Top-Up Saldo *#{tid}*\n"
+                f"Total Bayar (termasuk kode unik): *Rp{amt:,}*\n"
+                "_(Seluruh nominal termasuk kode unik akan masuk ke saldo Anda)_\n\n"
+                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer."
+            ),
             parse_mode="Markdown",
         )
 
@@ -1456,7 +1468,7 @@ def pick_prio_cb(c):
         return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
     prio = int(c.data.split(":")[1])
     st["priority"] = 1 if prio == 1 else 0
-    st["amount"] = st["base_amount"] + (PRICE_PRIORITY if st["priority"] else 0)
+    st["amount"] = with_unique_code(st["base_amount"] + (PRICE_PRIORITY if st["priority"] else 0))
     bot.answer_callback_query(c.id, "Memproses order...")
     create_order_and_proceed(uid, c.message.chat.id, st, c.from_user.username or "")
 
@@ -1476,7 +1488,8 @@ def handle_text(msg):
         if not SAFE_BRAND.match(txt):
             return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
         oid = f"BR{int(time.time()) % 100000}"
-        db.execute("INSERT INTO brand_orders VALUES (?,?,?,?,?,?)", (oid, uid, msg.chat.id, txt, PRICE_GKI_BRAND, "waiting_payment"))
+        amt = with_unique_code(PRICE_GKI_BRAND)
+        db.execute("INSERT INTO brand_orders VALUES (?,?,?,?,?,?)", (oid, uid, msg.chat.id, txt, amt, "waiting_payment"))
         db.commit()
         uname = msg.from_user.username or ""
         if is_free_tester(uname):
@@ -1486,15 +1499,19 @@ def handle_text(msg):
         user_state[uid] = {"step": "wait_brand_proof", "order_id": oid}
         bal = get_balance(uid)
         kb = InlineKeyboardMarkup()
-        if bal >= PRICE_GKI_BRAND:
+        if bal >= amt:
             kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:brand:{oid}"))
         with open(QRIS_PATH, "rb") as q:
             return bot.send_photo(
                 msg.chat.id,
                 q,
-                caption=f"Order Modul Brand GKI *#{oid}*\nBrand: *{txt}*\nTotal: *Rp{PRICE_GKI_BRAND:,}* (Saldo: `Rp{bal:,}`)\n\nScan QRIS lalu kirim bukti transfer, atau klik *Bayar Pakai Saldo*.",
+                caption=(
+                    f"Order Modul Brand GKI *#{oid}*\nBrand: *{txt}*\n"
+                    f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
+                    "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*)."
+                ),
                 parse_mode="Markdown",
-                reply_markup=kb if bal >= PRICE_GKI_BRAND else None,
+                reply_markup=kb if bal >= amt else None,
             )
 
     if step == "wait_extract_url":
@@ -1502,9 +1519,10 @@ def handle_text(msg):
             return bot.reply_to(msg, "Link tidak valid. Kirim direct link HTTP/HTTPS file ROM `.zip`.", parse_mode="Markdown")
         part_name = st["part_name"]
         oid = f"EX{int(time.time()) % 100000}"
+        amt = with_unique_code(PRICE_EXTRACT)
         db.execute(
             "INSERT INTO extract_orders VALUES (?,?,?,?,?,?,?)",
-            (oid, uid, msg.chat.id, part_name, txt, PRICE_EXTRACT, "waiting_payment"),
+            (oid, uid, msg.chat.id, part_name, txt, amt, "waiting_payment"),
         )
         db.commit()
         uname = msg.from_user.username or ""
@@ -1518,7 +1536,7 @@ def handle_text(msg):
         user_state[uid] = {"step": "wait_extract_proof", "order_id": oid}
         bal = get_balance(uid)
         kb = InlineKeyboardMarkup()
-        if bal >= PRICE_EXTRACT:
+        if bal >= amt:
             kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:extract:{oid}"))
         with open(QRIS_PATH, "rb") as q:
             return bot.send_photo(
@@ -1527,11 +1545,11 @@ def handle_text(msg):
                 caption=(
                     f"Order Extract *#{oid}*\n"
                     f"Partisi: *`{part_name}`*\n"
-                    f"Total: *Rp{PRICE_EXTRACT:,}* (Saldo: `Rp{bal:,}`)\n\n"
-                    "Scan QRIS lalu kirim foto bukti transfer, atau klik *Bayar Pakai Saldo*."
+                    f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
+                    "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*)."
                 ),
                 parse_mode="Markdown",
-                reply_markup=kb if bal >= PRICE_EXTRACT else None,
+                reply_markup=kb if bal >= amt else None,
             )
 
     if step == "wait_boot_scan":
