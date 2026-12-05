@@ -70,6 +70,18 @@ jobs:
               exit 1
             fi
             curl -fL "https://api.telegram.org/file/bot${BOT_TOKEN}/${FPATH}" -o work/services.jar
+          elif [[ "$JAR_SOURCE" == tg_parts:* ]]; then
+            echo "Source: Telegram multi-part chunks"
+            rm -f work/services.jar
+            IFS=',' read -ra FIDS <<< "${JAR_SOURCE#tg_parts:}"
+            for FID in "${FIDS[@]}"; do
+              FPATH=$(curl -fsS "https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${FID}" | jq -r '.result.file_path')
+              if [ -z "$FPATH" ] || [ "$FPATH" = "null" ]; then
+                echo "ERROR: Gagal mengambil chunk file_path dari Telegram."
+                exit 1
+              fi
+              curl -fL "https://api.telegram.org/file/bot${BOT_TOKEN}/${FPATH}" >> work/services.jar
+            done
           elif [[ "$JAR_SOURCE" == *"drive.google.com"* ]] || [[ "$JAR_SOURCE" == *"drive.usercontent.google.com"* ]]; then
             echo "Source: Google Drive"
             GID=$(echo "$JAR_SOURCE" | grep -oE '(/d/|[?&]id=)[A-Za-z0-9_-]{15,}' | sed -E 's|^(/d/|[?&]id=)||' | head -n1)

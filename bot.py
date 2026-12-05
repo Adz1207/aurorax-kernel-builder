@@ -672,29 +672,14 @@ def trigger_gh_smali(oid: str, chat_id: int, jar_source: str, api: int, patches:
     return r.status_code == 204, r.status_code
 
 
-def verify_direct_zip_url(url: str) -> bool:
-    try:
-        r = requests.get(
-            url,
-            headers={"Range": "bytes=0-3", "User-Agent": "Mozilla/5.0"},
-            timeout=12,
-            stream=True,
-            allow_redirects=True,
-        )
-        head = next(r.iter_content(chunk_size=4), b"")
-        r.close()
-        return head[:2] == b"PK"
-    except Exception:
-        return False
-
-
-def upload_large_jar_to_tmpfiles(chat_id: int, msg_id: int, fname: str = "services.jar") -> str:
+def bridge_large_jar_via_telegram(chat_id: int, msg_id: int, fname: str = "services.jar") -> str:
     if not (TG_API_ID and TG_API_HASH):
-        raise RuntimeError("File > 20 MB membutuhkan link download (upload dulu ke Google Drive).")
+        raise RuntimeError("File > 19 MB membutuhkan TG_API_ID/TG_API_HASH atau link Google Drive publik.")
     from telethon import TelegramClient
 
     tmp_dir = tempfile.mkdtemp(prefix="spr_")
     local_path = os.path.join(tmp_dir, fname or "services.jar")
+    chunk_size = 18 * 1024 * 1024
     try:
         async def _dl():
             client = TelegramClient(os.path.join(tmp_dir, "dl"), TG_API_ID, TG_API_HASH)
@@ -712,76 +697,26 @@ def upload_large_jar_to_tmpfiles(chat_id: int, msg_id: int, fname: str = "servic
             if f.read(2) != b"PK":
                 raise RuntimeError("File services.jar bukan arsip JAR/ZIP yang valid.")
 
-        ua = {"User-Agent": "AuroraXBot/1.0"}
-        errors = []
-
-        # 1. litterbox.catbox.moe (1h, direct raw binary, up to 1 GB)
-        try:
-            with open(local_path, "rb") as f:
-                r = requests.post(
-                    "https://litterbox.catbox.moe/resources/internals/api.php",
-                    data={"reqtype": "fileupload", "time": "1h"},
-                    files={"fileToUpload": (fname or "services.jar", f)},
-                    headers=ua,
-                    timeout=90,
+        file_ids = []
+        with open(local_path, "rb") as f:
+            idx = 0
+            while True:
+                data = f.read(chunk_size)
+                if not data:
+                    break
+                bio = io.BytesIO(data)
+                bio.name = f"services.jar.part{idx}"
+                sent = bot.send_document(
+                    ADMIN_ID,
+                    bio,
+                    caption=f"[temp cache chunk #{idx} untuk Smali Patcher — aman diabaikan]",
+                    disable_notification=True,
                 )
-            cand = r.text.strip()
-            if r.status_code == 200 and cand.startswith("https://") and verify_direct_zip_url(cand):
-                return cand
-            errors.append(f"litterbox:{r.status_code}")
-        except Exception as e:
-            errors.append(f"litterbox:{e}")
-
-        # 2. uguu.se (3h, direct raw binary)
-        try:
-            with open(local_path, "rb") as f:
-                r = requests.post("https://uguu.se/upload", files={"files[]": (fname or "services.jar", f)}, headers=ua, timeout=90)
-            if r.status_code == 200:
-                cand = r.json()["files"][0]["url"].strip()
-                if verify_direct_zip_url(cand):
-                    return cand
-            errors.append(f"uguu:{r.status_code}")
-        except Exception as e:
-            errors.append(f"uguu:{e}")
-
-        # 3. temp.sh (direct raw binary)
-        try:
-            with open(local_path, "rb") as f:
-                r = requests.post("https://temp.sh/upload", files={"file": (fname or "services.jar", f)}, headers=ua, timeout=90)
-            cand = r.text.strip()
-            if r.status_code == 200 and cand.startswith("http") and verify_direct_zip_url(cand):
-                return cand
-            errors.append(f"tempsh:{r.status_code}")
-        except Exception as e:
-            errors.append(f"tempsh:{e}")
-
-        # 4. 0x0.st (direct raw binary)
-        try:
-            with open(local_path, "rb") as f:
-                r = requests.post("https://0x0.st", files={"file": (fname or "services.jar", f)}, headers=ua, timeout=90)
-            cand = r.text.strip()
-            if r.status_code == 200 and cand.startswith("https://") and verify_direct_zip_url(cand):
-                return cand
-            errors.append(f"0x0:{r.status_code}")
-        except Exception as e:
-            errors.append(f"0x0:{e}")
-
-        # 5. tmpfiles.org (/dl/ direct download)
-        try:
-            with open(local_path, "rb") as f:
-                r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": (fname or "services.jar", f)}, headers=ua, timeout=90)
-            if r.status_code == 200:
-                cand = r.json()["data"]["url"].strip()
-                if "tmpfiles.org/" in cand and "/dl/" not in cand:
-                    cand = cand.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1)
-                cand = cand.replace("http://", "https://", 1)
-                if verify_direct_zip_url(cand):
-                    return cand
-            errors.append(f"tmpfiles:{r.status_code}")
-        except Exception as e:
-            errors.append(f"tmpfiles:{e}")
-
-        raise RuntimeError("Semua mirror sementara gagal verifikasi ZIP (" + ", ".join(errors[:3]) + ")")
+                file_ids.append(sent.document.file_id)
+                idx += 1
+        if not file_ids:
+            raise RuntimeError("File kosong.")
+        return "tg_parts:" + ",".join(file_ids)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -1282,7 +1217,7 @@ def cmd_updatebot(msg):
 
     def _delayed_exit():
         time.sleep(1.5)
-        os._exit(0)
+        os._exit(1)
 
     threading.Thread(target=_delayed_exit, daemon=True).start()
 
@@ -1666,19 +1601,19 @@ def handle_document(msg):
                 "size_mb": fsize / 1024 / 1024,
             }
             return ask_smali_api(msg.chat.id, fsize / 1024 / 1024)
-        wait_m = bot.reply_to(msg, "File > 19 MB terdeteksi, menyiapkan jembatan link sementara untuk GitHub Actions...")
+        wait_m = bot.reply_to(msg, "File > 19 MB terdeteksi, menyiapkan transfer internal Telegram ke GitHub Actions...")
         try:
-            dl_url = upload_large_jar_to_tmpfiles(msg.chat.id, msg.message_id, doc.file_name or "services.jar")
+            jar_src = bridge_large_jar_via_telegram(msg.chat.id, msg.message_id, doc.file_name or "services.jar")
         except Exception as e:
             return bot.edit_message_text(
-                f"Gagal meneruskan file besar otomatis: `{e}`\n\nSilakan upload `services.jar` ke `tmpfiles.org` atau Google Drive, lalu kirim link-nya ke sini.",
+                f"Gagal meneruskan file besar otomatis: `{e}`\n\nSilakan upload `services.jar` ke Google Drive (publik), lalu kirim link-nya ke sini.",
                 wait_m.chat.id,
                 wait_m.message_id,
                 parse_mode="Markdown",
             )
         user_state[uid] = {
             "step": "smali_pick_api",
-            "jar_source": dl_url,
+            "jar_source": jar_src,
             "size_mb": fsize / 1024 / 1024,
         }
         return ask_smali_api(wait_m.chat.id, fsize / 1024 / 1024, wait_m.message_id)
