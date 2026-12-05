@@ -1863,9 +1863,9 @@ def handle_text(msg):
 
     if step == "wait_smali_jar":
         url = txt
-        gm = re.search(r"drive\.google\.com/file/d/([A-Za-z0-9_-]+)", url)
+        gm = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?.*id=)([A-Za-z0-9_-]{15,})", url)
         if gm:
-            url = f"https://drive.google.com/uc?export=download&id={gm.group(1)}"
+            url = f"https://drive.usercontent.google.com/download?id={gm.group(1)}&export=download&confirm=t"
         tm = re.match(r"https?://tmpfiles\.org/(\d+/.+)", url)
         if tm:
             url = f"https://tmpfiles.org/dl/{tm.group(1)}"

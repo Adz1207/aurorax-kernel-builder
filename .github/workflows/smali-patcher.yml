@@ -62,6 +62,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         run: |
           if [[ "$JAR_SOURCE" == tg_file_id:* ]]; then
+            echo "Source: Telegram file_id"
             FID="${JAR_SOURCE#tg_file_id:}"
             FPATH=$(curl -fsS "https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${FID}" | jq -r '.result.file_path')
             if [ -z "$FPATH" ] || [ "$FPATH" = "null" ]; then
@@ -69,16 +70,38 @@ jobs:
               exit 1
             fi
             curl -fL "https://api.telegram.org/file/bot${BOT_TOKEN}/${FPATH}" -o work/services.jar
+          elif [[ "$JAR_SOURCE" == *"drive.google.com"* ]] || [[ "$JAR_SOURCE" == *"drive.usercontent.google.com"* ]]; then
+            echo "Source: Google Drive"
+            GID=$(echo "$JAR_SOURCE" | grep -oE '(/d/|[?&]id=)[A-Za-z0-9_-]{15,}' | sed -E 's|^(/d/|[?&]id=)||' | head -n1)
+            if [ -n "$GID" ]; then
+              curl -fL -A "Mozilla/5.0" "https://drive.usercontent.google.com/download?id=${GID}&export=download&confirm=t" -o work/services.jar || true
+            fi
+            if [ ! -f work/services.jar ] || ! unzip -t work/services.jar >/dev/null 2>&1; then
+              echo "Fallback to gdown..."
+              pip install -q gdown
+              gdown --fuzzy "$JAR_SOURCE" -O work/services.jar
+            fi
           else
-            curl -fL "$JAR_SOURCE" -o work/services.jar
+            echo "Source: Direct URL"
+            DL_URL="$JAR_SOURCE"
+            if [[ "$DL_URL" =~ ^https?://tmpfiles\.org/([0-9]+/.+)$ ]]; then
+              DL_URL="https://tmpfiles.org/dl/${BASH_REMATCH[1]}"
+            fi
+            curl -fL -A "Mozilla/5.0" "$DL_URL" -o work/services.jar
           fi
           SIZE=$(stat -c%s work/services.jar)
           echo "Downloaded services.jar: ${SIZE} bytes"
+          file work/services.jar || true
+          if ! unzip -t work/services.jar >/dev/null 2>&1; then
+            echo "ERROR: File yang diunduh bukan file JAR/ZIP yang valid (kemungkinan halaman HTML / link tidak publik)."
+            head -c 300 work/services.jar || true
+            echo ""
+            exit 1
+          fi
           if [ "$SIZE" -lt 1000000 ]; then
             echo "ERROR: services.jar terlalu kecil (< 1 MB / stripped odex)."
             exit 1
           fi
-          unzip -t work/services.jar >/dev/null
 
       - name: Patch services.jar & Package Module
         env:
