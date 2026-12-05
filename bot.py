@@ -817,10 +817,7 @@ def build_main_menu(page: int = 0):
         kb.row(*nav)
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
-    kb.row(
-        InlineKeyboardButton(f"📦 Extract ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"),
-        InlineKeyboardButton(f"🏷️ Brand GKI - Rp{PRICE_GKI_BRAND:,}", callback_data="tool:gkibrand"),
-    )
+    kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
     kb.row(
         InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
         InlineKeyboardButton("💰 Saldo & Referral", callback_data="tool:wallet"),
@@ -828,10 +825,9 @@ def build_main_menu(page: int = 0):
 
     text = (
         "⚡ *AuroraX Kernel Builder*\n"
-        "_Recompile Kernel Android (< 5.10) & Tools GKI_\n\n"
+        "_Recompile Kernel Android (< 5.10) & Extract Partisi ROM_\n\n"
         "💰 *Daftar Harga:*\n"
         f"• Extract Partisi ROM `.zip`: `Rp{PRICE_EXTRACT:,}`\n"
-        f"• Modul Custom Brand GKI: `Rp{PRICE_GKI_BRAND:,}`\n"
         f"• Recompile Brand *AuroraX*: `Rp{PRICE_AURORA:,}`\n"
         f"• Recompile *Custom Brand*: `Rp{PRICE_CUSTOM_BRAND:,}`\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
