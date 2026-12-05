@@ -84,9 +84,10 @@ jobs:
           else
             echo "Source: Direct URL"
             DL_URL="$JAR_SOURCE"
-            if [[ "$DL_URL" =~ ^https?://tmpfiles\.org/([0-9]+/.+)$ ]]; then
-              DL_URL="https://tmpfiles.org/dl/${BASH_REMATCH[1]}"
+            if [[ "$DL_URL" == *"tmpfiles.org/"* ]] && [[ "$DL_URL" != *"/dl/"* ]]; then
+              DL_URL="${DL_URL/tmpfiles.org\//tmpfiles.org\/dl\/}"
             fi
+            DL_URL="${DL_URL/http:\/\//https:\/\/}"
             curl -fL -A "Mozilla/5.0" "$DL_URL" -o work/services.jar
           fi
           SIZE=$(stat -c%s work/services.jar)

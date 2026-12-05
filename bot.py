@@ -692,12 +692,27 @@ def upload_large_jar_to_tmpfiles(chat_id: int, msg_id: int, fname: str = "servic
                 await client.disconnect()
 
         asyncio.run(_dl())
+        # Primary: litterbox.catbox.moe (1h expiry, raw direct binary URL, up to 1 GB)
+        try:
+            with open(local_path, "rb") as f:
+                r = requests.post(
+                    "https://litterbox.catbox.moe/resources/internals/api.php",
+                    data={"reqtype": "fileupload", "time": "1h"},
+                    files={"fileToUpload": (fname or "services.jar", f)},
+                    timeout=90,
+                )
+            if r.status_code == 200 and r.text.strip().startswith("https://"):
+                return r.text.strip()
+        except Exception:
+            pass
+        # Fallback: tmpfiles.org with guaranteed /dl/ rewrite
         with open(local_path, "rb") as f:
             r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": (fname or "services.jar", f)}, timeout=90)
         r.raise_for_status()
-        url = r.json()["data"]["url"]
-        tm = re.match(r"https?://tmpfiles\.org/(\d+/.+)", url)
-        return f"https://tmpfiles.org/dl/{tm.group(1)}" if tm else url
+        url = r.json()["data"]["url"].strip()
+        if "tmpfiles.org/" in url and "/dl/" not in url:
+            url = url.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1)
+        return url.replace("http://", "https://", 1)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
