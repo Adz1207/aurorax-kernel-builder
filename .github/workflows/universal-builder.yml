@@ -192,6 +192,16 @@ jobs:
               -F "document=@$OUTZIP" \
               -F "caption=Order #${{ github.event.inputs.order_id }} SELESAI! (${{ github.event.inputs.brand }} / ${{ github.event.inputs.mode }}). Selalu backup boot.img asli sebelum flash." \
               "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendDocument"
+            if [ -n "${{ secrets.ADMIN_CHAT_ID }}" ]; then
+              curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+                -d "chat_id=${{ secrets.ADMIN_CHAT_ID }}" \
+                --data-urlencode "text=✅ Build SUKSES & ZIP terkirim ke pemesan!
+Order: #${{ github.event.inputs.order_id }}
+Repo: ${{ github.event.inputs.repo }} (${{ github.event.inputs.branch }})
+Mode: ${{ github.event.inputs.mode }} | Brand: ${{ github.event.inputs.brand }}
+File: $OUTZIP
+Chat ID Pemesan: ${{ github.event.inputs.chat_id }}"
+            fi
           fi
 
       - name: Upload Artifact (Fallback for Manual Runs)
