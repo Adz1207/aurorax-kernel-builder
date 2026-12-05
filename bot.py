@@ -672,9 +672,25 @@ def trigger_gh_smali(oid: str, chat_id: int, jar_source: str, api: int, patches:
     return r.status_code == 204, r.status_code
 
 
+def verify_direct_zip_url(url: str) -> bool:
+    try:
+        r = requests.get(
+            url,
+            headers={"Range": "bytes=0-3", "User-Agent": "Mozilla/5.0"},
+            timeout=12,
+            stream=True,
+            allow_redirects=True,
+        )
+        head = next(r.iter_content(chunk_size=4), b"")
+        r.close()
+        return head[:2] == b"PK"
+    except Exception:
+        return False
+
+
 def upload_large_jar_to_tmpfiles(chat_id: int, msg_id: int, fname: str = "services.jar") -> str:
     if not (TG_API_ID and TG_API_HASH):
-        raise RuntimeError("File > 20 MB membutuhkan link download (upload dulu ke tmpfiles.org / Google Drive).")
+        raise RuntimeError("File > 20 MB membutuhkan link download (upload dulu ke Google Drive).")
     from telethon import TelegramClient
 
     tmp_dir = tempfile.mkdtemp(prefix="spr_")
@@ -692,27 +708,80 @@ def upload_large_jar_to_tmpfiles(chat_id: int, msg_id: int, fname: str = "servic
                 await client.disconnect()
 
         asyncio.run(_dl())
-        # Primary: litterbox.catbox.moe (1h expiry, raw direct binary URL, up to 1 GB)
+        with open(local_path, "rb") as f:
+            if f.read(2) != b"PK":
+                raise RuntimeError("File services.jar bukan arsip JAR/ZIP yang valid.")
+
+        ua = {"User-Agent": "AuroraXBot/1.0"}
+        errors = []
+
+        # 1. litterbox.catbox.moe (1h, direct raw binary, up to 1 GB)
         try:
             with open(local_path, "rb") as f:
                 r = requests.post(
                     "https://litterbox.catbox.moe/resources/internals/api.php",
                     data={"reqtype": "fileupload", "time": "1h"},
                     files={"fileToUpload": (fname or "services.jar", f)},
+                    headers=ua,
                     timeout=90,
                 )
-            if r.status_code == 200 and r.text.strip().startswith("https://"):
-                return r.text.strip()
-        except Exception:
-            pass
-        # Fallback: tmpfiles.org with guaranteed /dl/ rewrite
-        with open(local_path, "rb") as f:
-            r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": (fname or "services.jar", f)}, timeout=90)
-        r.raise_for_status()
-        url = r.json()["data"]["url"].strip()
-        if "tmpfiles.org/" in url and "/dl/" not in url:
-            url = url.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1)
-        return url.replace("http://", "https://", 1)
+            cand = r.text.strip()
+            if r.status_code == 200 and cand.startswith("https://") and verify_direct_zip_url(cand):
+                return cand
+            errors.append(f"litterbox:{r.status_code}")
+        except Exception as e:
+            errors.append(f"litterbox:{e}")
+
+        # 2. uguu.se (3h, direct raw binary)
+        try:
+            with open(local_path, "rb") as f:
+                r = requests.post("https://uguu.se/upload", files={"files[]": (fname or "services.jar", f)}, headers=ua, timeout=90)
+            if r.status_code == 200:
+                cand = r.json()["files"][0]["url"].strip()
+                if verify_direct_zip_url(cand):
+                    return cand
+            errors.append(f"uguu:{r.status_code}")
+        except Exception as e:
+            errors.append(f"uguu:{e}")
+
+        # 3. temp.sh (direct raw binary)
+        try:
+            with open(local_path, "rb") as f:
+                r = requests.post("https://temp.sh/upload", files={"file": (fname or "services.jar", f)}, headers=ua, timeout=90)
+            cand = r.text.strip()
+            if r.status_code == 200 and cand.startswith("http") and verify_direct_zip_url(cand):
+                return cand
+            errors.append(f"tempsh:{r.status_code}")
+        except Exception as e:
+            errors.append(f"tempsh:{e}")
+
+        # 4. 0x0.st (direct raw binary)
+        try:
+            with open(local_path, "rb") as f:
+                r = requests.post("https://0x0.st", files={"file": (fname or "services.jar", f)}, headers=ua, timeout=90)
+            cand = r.text.strip()
+            if r.status_code == 200 and cand.startswith("https://") and verify_direct_zip_url(cand):
+                return cand
+            errors.append(f"0x0:{r.status_code}")
+        except Exception as e:
+            errors.append(f"0x0:{e}")
+
+        # 5. tmpfiles.org (/dl/ direct download)
+        try:
+            with open(local_path, "rb") as f:
+                r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": (fname or "services.jar", f)}, headers=ua, timeout=90)
+            if r.status_code == 200:
+                cand = r.json()["data"]["url"].strip()
+                if "tmpfiles.org/" in cand and "/dl/" not in cand:
+                    cand = cand.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1)
+                cand = cand.replace("http://", "https://", 1)
+                if verify_direct_zip_url(cand):
+                    return cand
+            errors.append(f"tmpfiles:{r.status_code}")
+        except Exception as e:
+            errors.append(f"tmpfiles:{e}")
+
+        raise RuntimeError("Semua mirror sementara gagal verifikasi ZIP (" + ", ".join(errors[:3]) + ")")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 

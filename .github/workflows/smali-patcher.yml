@@ -82,12 +82,13 @@ jobs:
               gdown --fuzzy "$JAR_SOURCE" -O work/services.jar
             fi
           else
-            echo "Source: Direct URL"
             DL_URL="$JAR_SOURCE"
             if [[ "$DL_URL" == *"tmpfiles.org/"* ]] && [[ "$DL_URL" != *"/dl/"* ]]; then
               DL_URL="${DL_URL/tmpfiles.org\//tmpfiles.org\/dl\/}"
             fi
             DL_URL="${DL_URL/http:\/\//https:\/\/}"
+            HOST=$(echo "$DL_URL" | awk -F/ '{print $3}')
+            echo "Source: Direct URL ($HOST)"
             curl -fL -A "Mozilla/5.0" "$DL_URL" -o work/services.jar
           fi
           SIZE=$(stat -c%s work/services.jar)
