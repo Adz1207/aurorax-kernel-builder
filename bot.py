@@ -30,9 +30,19 @@ SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
 SAFE_BRAND = re.compile(r"^[A-Za-z0-9._-]{2,24}$")
 
 DEFAULT_CATALOG = [
-    ("lavender", "Redmi Note 7 (lavender)", "pix106/android_kernel_xiaomi_southwest-4.19", "main-dynamic", "lavender_defconfig", "Image.gz-dtb"),
-    ("chime", "Redmi 9T / POCO M3 (chime)", "greenforce-project/kernel_xiaomi_citrus_sm6115", "qti-perf", "vendor/bengal-perf_defconfig", "Image.gz"),
-    ("fog", "Redmi 10C (fog)", "asterixiverz/kernel_xiaomi_fog-msm4.19", "4.19", "vendor/fog-perf_defconfig", "Image.gz"),
+    ("lavender", "Redmi Note 7 (lavender - AOSP 4.19)", "pix106/android_kernel_xiaomi_southwest-4.19", "main-dynamic", "lavender_defconfig", "Image.gz-dtb"),
+    ("chime", "Redmi 9T / POCO M3 (chime - AOSP 4.19)", "greenforce-project/kernel_xiaomi_citrus_sm6115", "qti-perf", "vendor/bengal-perf_defconfig", "Image.gz"),
+    ("fog", "Redmi 10C (fog - AOSP 4.19)", "asterixiverz/kernel_xiaomi_fog-msm4.19", "4.19", "vendor/fog-perf_defconfig", "Image.gz"),
+    ("spes", "Redmi Note 11 (spes - AOSP 4.19)", "greenforce-project/kernel_xiaomi_spes_sm6225", "qti-perf", "vendor/bengal-perf_defconfig", "Image.gz"),
+    ("spesn", "Redmi Note 11 NFC (spesn - AOSP 4.19)", "greenforce-project/kernel_xiaomi_spes_sm6225", "qti-perf", "vendor/bengal-perf_defconfig", "Image.gz"),
+    ("alioth", "POCO F3 / Mi 11X (alioth - AOSP 4.19)", "EmanuelCN/kernel_xiaomi_sm8250", "staging", "vendor/alioth_defconfig", "Image.gz"),
+    ("munch", "POCO F4 (munch - AOSP 4.19)", "EmanuelCN/kernel_xiaomi_sm8250", "staging", "vendor/munch_defconfig", "Image.gz"),
+    ("apollo", "Mi 10T / 10T Pro (apollo - AOSP 4.19)", "EmanuelCN/kernel_xiaomi_sm8250", "staging", "vendor/apollo_defconfig", "Image.gz"),
+    ("surya", "POCO X3 NFC (surya - AOSP 4.14)", "stormbreaker-project/kernel_xiaomi_surya", "staging/main", "vendor/surya-stock_defconfig", "Image.gz"),
+    ("vayu", "POCO X3 Pro (vayu - AOSP 4.14)", "chaldeaprjkt/kernel_xiaomi_vayu", "main", "vendor/vayu-perf_defconfig", "Image.gz"),
+    ("sweet", "Redmi Note 10 Pro (sweet - AOSP 4.14)", "zelodev/kernel_xiaomi_sm6150", "zelo-13", "sweet_defconfig", "Image.gz"),
+    ("ginkgo", "Redmi Note 8 (ginkgo - AOSP 4.14)", "FlopKernel-Series/flop_trinket-mi_kernel", "floppy-unity", "ginkgo-stock_defconfig", "Image.gz"),
+    ("joyeuse", "Redmi Note 9 Pro (joyeuse - AOSP 4.14)", "clarencelol/kernel_xiaomi_sm6250", "kinesis-v29", "vendor/atoll-perf_defconfig", "Image.gz"),
 ]
 
 db = sqlite3.connect("orders.db", check_same_thread=False)
