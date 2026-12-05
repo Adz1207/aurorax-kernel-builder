@@ -1247,19 +1247,34 @@ def pay_with_balance(c):
 def cmd_updatebot(msg):
     if msg.from_user.id != ADMIN_ID:
         return
-    wait_m = bot.reply_to(msg, "Mengunduh `bot.py` terbaru dari GitHub...", parse_mode="Markdown")
-    url = f"https://raw.githubusercontent.com/{GH_REPO}/main/bot.py?t={int(time.time())}"
+    wait_m = bot.reply_to(msg, "Mengunduh `bot.py` terbaru dari GitHub API (tanpa cache)...", parse_mode="Markdown")
+    url = f"https://api.github.com/repos/{GH_REPO}/contents/bot.py?ref=main"
     dst = os.path.abspath(__file__)
     tmp = dst + ".new"
     try:
-        r = requests.get(url, timeout=15)
+        r = requests.get(
+            url,
+            headers={
+                "Authorization": f"Bearer {GH_TOKEN}",
+                "Accept": "application/vnd.github.raw",
+                "Cache-Control": "no-cache",
+            },
+            timeout=15,
+        )
         if r.status_code != 200 or len(r.text) < 500:
             return bot.edit_message_text(f"Gagal mengunduh update (HTTP {r.status_code}).", wait_m.chat.id, wait_m.message_id)
         with open(tmp, "wb") as f:
             f.write(r.content)
         py_compile.compile(tmp, doraise=True)
         os.replace(tmp, dst)
-        bot.edit_message_text("✅ `bot.py` terverifikasi & berhasil di-update! Bot akan restart otomatis dalam 5 detik...", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+        import hashlib
+        h = hashlib.sha256(r.content).hexdigest()[:8]
+        bot.edit_message_text(
+            f"✅ `bot.py` (`{h}`, {len(r.content)} bytes) terverifikasi & berhasil di-update! Bot restart otomatis dalam 5 detik...",
+            wait_m.chat.id,
+            wait_m.message_id,
+            parse_mode="Markdown",
+        )
     except Exception as e:
         if os.path.exists(tmp):
             os.remove(tmp)
