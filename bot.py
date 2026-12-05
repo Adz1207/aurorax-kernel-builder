@@ -518,17 +518,39 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
         )
 
 
-def build_main_menu():
+PAGE_SIZE = 5
+
+
+def build_main_menu(page: int = 0):
+    items = get_catalog()
+    total_pages = max(1, (len(items) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(0, min(page, total_pages - 1))
+    start = page * PAGE_SIZE
+    chunk = items[start : start + PAGE_SIZE]
+
     kb = InlineKeyboardMarkup()
-    for codename, label, *_ in get_catalog():
-        kb.add(InlineKeyboardButton(label, callback_data=f"dev:{codename}"))
-    kb.add(InlineKeyboardButton("+ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
+    for codename, label, *_ in chunk:
+        kb.add(InlineKeyboardButton(f"📱 {label}", callback_data=f"dev:{codename}"))
+
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"page:{page - 1}"))
+        nav.append(InlineKeyboardButton(f"📄 {page + 1}/{total_pages}", callback_data="noop"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"page:{page + 1}"))
+        kb.row(*nav)
+
+    kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
     kb.add(InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"))
+
     text = (
-        "Selamat datang di *AuroraX Kernel Builder* (< 5.10).\n\n"
-        f"- Brand *AuroraX*: Rp{PRICE_AURORA:,}\n"
-        f"- *Custom Brand* (nama sendiri): Rp{PRICE_CUSTOM_BRAND:,}\n\n"
-        "Pilih device di bawah, request codename lain, atau cek `boot.img` gratis:"
+        "⚡ *AuroraX Kernel Builder*\n"
+        "_Recompile Kernel Android (< 5.10) — FolkPatch & KernelSU-Next_\n\n"
+        "💰 *Daftar Harga:*\n"
+        f"• Brand *AuroraX*: `Rp{PRICE_AURORA:,}`\n"
+        f"• *Custom Brand*: `Rp{PRICE_CUSTOM_BRAND:,}`\n\n"
+        f"📱 *Pilih Device* _(Halaman {page + 1}/{total_pages})_:"
     )
     return text, kb
 
@@ -562,8 +584,24 @@ def ask_brand(chat_id: int, msg_id: int, st: dict):
 @bot.message_handler(commands=["start", "kernel"])
 def menu(msg):
     user_state.pop(msg.from_user.id, None)
-    text, kb = build_main_menu()
+    text, kb = build_main_menu(0)
     bot.reply_to(msg, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "noop")
+def cb_noop(c):
+    bot.answer_callback_query(c.id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("page:"))
+def cb_page(c):
+    try:
+        page = int(c.data.split(":")[1])
+    except ValueError:
+        page = 0
+    text, kb = build_main_menu(page)
+    bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+    bot.answer_callback_query(c.id)
 
 
 @bot.message_handler(commands=["cekboot"])
