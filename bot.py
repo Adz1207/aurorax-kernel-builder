@@ -3,11 +3,13 @@ import glob
 import gzip
 import io
 import os
+import py_compile
 import re
 import shutil
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1033,6 +1035,35 @@ def pay_with_balance(c):
         user_state.pop(uid, None)
         bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
         deliver_gki_brand_module(oid)
+
+
+@bot.message_handler(commands=["updatebot"])
+def cmd_updatebot(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    wait_m = bot.reply_to(msg, "Mengunduh `bot.py` terbaru dari GitHub...", parse_mode="Markdown")
+    url = f"https://raw.githubusercontent.com/{GH_REPO}/main/bot.py?t={int(time.time())}"
+    dst = os.path.abspath(__file__)
+    tmp = dst + ".new"
+    try:
+        r = requests.get(url, timeout=15)
+        if r.status_code != 200 or len(r.text) < 500:
+            return bot.edit_message_text(f"Gagal mengunduh update (HTTP {r.status_code}).", wait_m.chat.id, wait_m.message_id)
+        with open(tmp, "wb") as f:
+            f.write(r.content)
+        py_compile.compile(tmp, doraise=True)
+        os.replace(tmp, dst)
+        bot.edit_message_text("✅ `bot.py` terverifikasi & berhasil di-update! Bot akan restart otomatis dalam 5 detik...", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+    except Exception as e:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return bot.edit_message_text(f"Update dibatalkan (cek sintaks/unduhan gagal): `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+
+    def _delayed_exit():
+        time.sleep(1.5)
+        os._exit(0)
+
+    threading.Thread(target=_delayed_exit, daemon=True).start()
 
 
 @bot.message_handler(commands=["addsaldo"])
