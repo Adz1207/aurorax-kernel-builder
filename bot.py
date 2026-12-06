@@ -1717,7 +1717,7 @@ def ask_gki_finasu_branch(chat_id: int, msg_id: int = None):
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = (
         "🔥 *FinaSU Built-in — Khusus Kernel GKI > 5.10*\n"
-        "_Compile kernel AOSP GKI resmi (`5.15` / `6.1` / `6.6`) dengan FinaSU Built-in (`CONFIG_KSU=y`) + output AnyKernel3 ZIP siap flash._\n\n"
+        "_Compile kernel AOSP GKI resmi (5.15 / 6.1 / 6.6) dengan FinaSU Built-in + output AnyKernel3 ZIP siap flash._\n\n"
         "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.15`, `6.1`, atau `6.6`.\n"
         f"• Harga: Brand *AuroraX* `Rp{PRICE_AURORA:,}` | *Custom Brand* `Rp{PRICE_CUSTOM_BRAND:,}`.\n\n"
         "Pilih versi kernel GKI HP Anda (cek di *Tentang Ponsel → Versi Kernel* atau pakai `🔍 Cek boot.img`):"
@@ -1793,6 +1793,7 @@ def cmd_finasu(msg):
 @bot.callback_query_handler(func=lambda c: c.data == "tool:gkifinasu")
 def cb_gkifinasu(c):
     user_state.pop(c.from_user.id, None)
+    bot.answer_callback_query(c.id)
     ask_gki_finasu_branch(c.message.chat.id, c.message.message_id)
 
 
@@ -1802,6 +1803,7 @@ def cb_gkibr(c):
     if br not in {b[0] for b in GKI_FINASU_BRANCHES}:
         return
     user_state[c.from_user.id] = {"step": "gki_pick_brand", "gki_branch": br}
+    bot.answer_callback_query(c.id)
     ask_gki_finasu_brand(c.message.chat.id, c.message.message_id, br)
 
 
