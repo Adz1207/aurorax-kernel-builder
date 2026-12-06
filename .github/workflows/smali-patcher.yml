@@ -1,10 +1,10 @@
-name: AuroraX Smali Patcher (services.jar)
+name: AuroraX Smali Patcher (services.jar + Auto-Deodex)
 
 on:
   workflow_dispatch:
     inputs:
       jar_source:
-        description: "tg_file_id:<id> or direct HTTP/HTTPS URL to services.jar"
+        description: "tg_file_id:<id>, tg_parts:<ids>, or direct HTTP/HTTPS URL to services.jar / services.vdex / framework.zip"
         required: true
         type: string
       api:
@@ -41,7 +41,7 @@ jobs:
       - name: Install Dependencies & SmaliPatcherReborn CLI
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl jq unzip
+          sudo apt-get install -y curl jq unzip zip python3
           mkdir -p spr work
           REL_URL=$(curl -s https://api.github.com/repos/saadnahid7/SmaliPatcherReborn/releases/latest \
             | jq -r '.assets[] | select(.name == "SmaliPatcherReborn-linux-x64.tar.gz") | .browser_download_url' | head -n1)
@@ -56,7 +56,7 @@ jobs:
           chmod +x "$BIN"
           echo "SPR_BIN=$BIN" >> $GITHUB_ENV
 
-      - name: Download services.jar
+      - name: Download Input (services.jar / services.vdex / .zip)
         env:
           JAR_SOURCE: ${{ github.event.inputs.jar_source }}
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -69,10 +69,10 @@ jobs:
               echo "ERROR: Gagal mengambil file_path dari Telegram."
               exit 1
             fi
-            curl -fL "https://api.telegram.org/file/bot${BOT_TOKEN}/${FPATH}" -o work/services.jar
+            curl -fL "https://api.telegram.org/file/bot${BOT_TOKEN}/${FPATH}" -o work/input_file
           elif [[ "$JAR_SOURCE" == tg_parts:* ]]; then
             echo "Source: Telegram multi-part chunks"
-            rm -f work/services.jar
+            rm -f work/input_file
             IFS=',' read -ra FIDS <<< "${JAR_SOURCE#tg_parts:}"
             for FID in "${FIDS[@]}"; do
               FPATH=$(curl -fsS "https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${FID}" | jq -r '.result.file_path')
@@ -80,18 +80,19 @@ jobs:
                 echo "ERROR: Gagal mengambil chunk file_path dari Telegram."
                 exit 1
               fi
-              curl -fL "https://api.telegram.org/file/bot${BOT_TOKEN}/${FPATH}" >> work/services.jar
+              curl -fL "https://api.telegram.org/file/bot${BOT_TOKEN}/${FPATH}" >> work/input_file
             done
           elif [[ "$JAR_SOURCE" == *"drive.google.com"* ]] || [[ "$JAR_SOURCE" == *"drive.usercontent.google.com"* ]]; then
             echo "Source: Google Drive"
             GID=$(echo "$JAR_SOURCE" | grep -oE '(/d/|[?&]id=)[A-Za-z0-9_-]{15,}' | sed -E 's|^(/d/|[?&]id=)||' | head -n1)
             if [ -n "$GID" ]; then
-              curl -fL -A "Mozilla/5.0" "https://drive.usercontent.google.com/download?id=${GID}&export=download&confirm=t" -o work/services.jar || true
+              curl -fL -A "Mozilla/5.0" "https://drive.usercontent.google.com/download?id=${GID}&export=download&confirm=t" -o work/input_file || true
             fi
-            if [ ! -f work/services.jar ] || ! unzip -t work/services.jar >/dev/null 2>&1; then
+            MAGIC=$(head -c 4 work/input_file 2>/dev/null || true)
+            if [ ! -f work/input_file ] || { [ "${MAGIC:0:2}" != "PK" ] && [ "$MAGIC" != "vdex" ]; }; then
               echo "Fallback to gdown..."
               pip install -q gdown
-              gdown --fuzzy "$JAR_SOURCE" -O work/services.jar
+              gdown --fuzzy "$JAR_SOURCE" -O work/input_file
             fi
           else
             DL_URL="$JAR_SOURCE"
@@ -101,21 +102,115 @@ jobs:
             DL_URL="${DL_URL/http:\/\//https:\/\/}"
             HOST=$(echo "$DL_URL" | awk -F/ '{print $3}')
             echo "Source: Direct URL ($HOST)"
-            curl -fL -A "Mozilla/5.0" "$DL_URL" -o work/services.jar
+            curl -fL -A "Mozilla/5.0" "$DL_URL" -o work/input_file
           fi
-          SIZE=$(stat -c%s work/services.jar)
-          echo "Downloaded services.jar: ${SIZE} bytes"
-          file work/services.jar || true
-          if ! unzip -t work/services.jar >/dev/null 2>&1; then
-            echo "ERROR: File yang diunduh bukan file JAR/ZIP yang valid (kemungkinan halaman HTML / link tidak publik)."
-            head -c 300 work/services.jar || true
-            echo ""
-            exit 1
-          fi
+          SIZE=$(stat -c%s work/input_file)
+          echo "Downloaded input: ${SIZE} bytes"
+          file work/input_file || true
           if [ "$SIZE" -lt 1000000 ]; then
-            echo "ERROR: services.jar terlalu kecil (< 1 MB / stripped odex)."
+            echo "ERROR: File terlalu kecil (< 1 MB / stub odex tanpa vdex)."
             exit 1
           fi
+
+      - name: Auto-Detect & Auto-Deodex (vdex -> services.jar)
+        run: |
+          python3 - << 'EOF'
+          import hashlib, os, struct, zipfile, zlib
+
+          inp = "work/input_file"
+          out_jar = "work/services.jar"
+          raw = open(inp, "rb").read()
+
+          def extract_dex_from_vdex(vdata: bytes) -> list[bytes]:
+              dex_list = []
+              pos = 0
+              n = len(vdata)
+              while True:
+                  idx = vdata.find(b"dex\n0", pos)
+                  if idx == -1 or idx + 40 > n:
+                      break
+                  if vdata[idx + 7 : idx + 8] != b"\x00":
+                      pos = idx + 4
+                      continue
+                  fsize = struct.unpack_from("<I", vdata, idx + 32)[0]
+                  if fsize < 112 or idx + fsize > n:
+                      pos = idx + 4
+                      continue
+                  stored_adler = struct.unpack_from("<I", vdata, idx + 8)[0]
+                  chunk = vdata[idx : idx + fsize]
+                  if (zlib.adler32(chunk[12:]) & 0xFFFFFFFF) == stored_adler:
+                      dex_list.append(chunk)
+                      pos = idx + fsize
+                  else:
+                      pos = idx + 4
+              return dex_list
+
+          def build_jar_from_dex(dex_list: list[bytes], stub_jar_bytes: bytes | None = None):
+              with zipfile.ZipFile(out_jar, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+                  has_manifest = False
+                  if stub_jar_bytes:
+                      try:
+                          with zipfile.ZipFile(io.BytesIO(stub_jar_bytes)) as zin:
+                              for item in zin.infolist():
+                                  if item.filename.endswith(".dex"):
+                                      continue
+                                  if item.filename == "META-INF/MANIFEST.MF":
+                                      has_manifest = True
+                                  zout.writestr(item, zin.read(item.filename))
+                      except Exception:
+                          pass
+                  if not has_manifest:
+                      zout.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nCreated-By: AuroraX Auto-Deodex\n\n")
+                  for i, d in enumerate(dex_list):
+                      name = "classes.dex" if i == 0 else f"classes{i + 1}.dex"
+                      zout.writestr(name, d, compress_type=zipfile.ZIP_STORED)
+
+          import io
+
+          mode = "direct_jar"
+          orig_stub_sha = ""
+
+          if raw[:4] == b"vdex":
+              mode = "raw_vdex"
+              dexes = extract_dex_from_vdex(raw)
+              if not dexes:
+                  raise SystemExit("ERROR: Tidak ditemukan standard DEX di dalam services.vdex (kemungkinan Compact DEX / cdex Android 10-11 yang belum didukung auto-deodex).")
+              print(f"Auto-Deodex (raw services.vdex): diekstrak {len(dexes)} file classes*.dex")
+              build_jar_from_dex(dexes, None)
+          elif raw[:2] == b"PK":
+              with zipfile.ZipFile(inp) as z:
+                  names = z.namelist()
+                  if "classes.dex" in names:
+                      mode = "direct_jar"
+                      print("Input sudah berupa deodexed services.jar (classes.dex ditemukan).")
+                      open(out_jar, "wb").write(raw)
+                  else:
+                      vdex_entry = next((nm for nm in names if nm.lower().endswith("services.vdex")), None)
+                      jar_entry = next((nm for nm in names if nm.lower().endswith("services.jar")), None)
+                      if not vdex_entry:
+                          raise SystemExit("ERROR: ZIP tidak berisi classes.dex maupun services.vdex.")
+                      mode = "zip_vdex"
+                      vdata = z.read(vdex_entry)
+                      stub = z.read(jar_entry) if jar_entry else None
+                      if stub:
+                          orig_stub_sha = hashlib.sha256(stub).hexdigest().lower()
+                          print(f"Ditemukan stub {jar_entry} (SHA-256: {orig_stub_sha[:12]}...)")
+                      dexes = extract_dex_from_vdex(vdata)
+                      if not dexes:
+                          raise SystemExit("ERROR: Tidak ditemukan standard DEX di dalam services.vdex (kemungkinan Compact DEX / cdex Android 10-11).")
+                      print(f"Auto-Deodex (ZIP {vdex_entry}): diekstrak {len(dexes)} file classes*.dex")
+                      build_jar_from_dex(dexes, stub)
+          else:
+              raise SystemExit("ERROR: Format file tidak dikenali (bukan .jar, .zip, atau .vdex; kemungkinan halaman HTML / link tidak publik).")
+
+          sz = os.path.getsize(out_jar)
+          print(f"Prepared work/services.jar: {sz} bytes | mode={mode}")
+          if sz < 1_000_000:
+              raise SystemExit("ERROR: Hasil deodex services.jar terlalu kecil (< 1 MB).")
+          with open(os.environ["GITHUB_ENV"], "a") as ef:
+              ef.write(f"DEODEX_MODE={mode}\n")
+              ef.write(f"ORIG_STUB_SHA={orig_stub_sha}\n")
+          EOF
 
       - name: Patch services.jar & Package Module
         env:
@@ -129,8 +224,32 @@ jobs:
             echo "ERROR: Modul ZIP hasil patch tidak ditemukan."
             exit 1
           fi
-          OUTZIP="AuroraX-SmaliPatcher-${ORDER_ID}-API${API}.zip"
+          export OUTZIP="AuroraX-SmaliPatcher-${ORDER_ID}-API${API}.zip"
           mv "$MODZIP" "$OUTZIP"
+
+          # Adjust orig.sha256 for Auto-Deodex builds so flashing succeeds on the stock odex phone
+          if [ "$DEODEX_MODE" != "direct_jar" ]; then
+            python3 - << 'EOF'
+          import os, zipfile
+
+          outzip = os.environ["OUTZIP"]
+          stub_sha = os.environ.get("ORIG_STUB_SHA", "").strip()
+          tmpzip = outzip + ".repack"
+          with zipfile.ZipFile(outzip, "r") as zin, zipfile.ZipFile(tmpzip, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+              for item in zin.infolist():
+                  data = zin.read(item.filename)
+                  if item.filename == "orig.sha256" and stub_sha:
+                      data = (stub_sha + "\n").encode("ascii")
+                  elif item.filename == "customize.sh" and not stub_sha:
+                      txt = data.decode("utf-8", errors="replace")
+                      txt = txt.replace('abort "! This module was built for a different services.jar."', 'ui_print "- Auto-Deodex build (skipping strict stub hash check)"')
+                      data = txt.encode("utf-8")
+                  zout.writestr(item, data)
+          os.replace(tmpzip, outzip)
+          print(f"Adjusted module zip for Auto-Deodex (stub_sha={'set' if stub_sha else 'relaxed'})")
+          EOF
+          fi
+
           ls -lh "$OUTZIP"
           echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
 
@@ -144,27 +263,28 @@ jobs:
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
           if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            CAP=$(printf '✅ Order Smali Patcher #%s SELESAI!\nAndroid API: %s\nPatch: %s\n\nCara pasang: Flash ZIP ini lewat Magisk / KernelSU / APatch → Reboot.\n⚠️ Selalu siapkan akses disable modul (KSU/TWRP/Safe Mode) sebelum reboot.' \
-              "$ORDER_ID" "$API" "$PATCHES")
+            CAP=$(printf '✅ Order Smali Patcher #%s SELESAI!\nAndroid API: %s | Mode: %s\nPatch: %s\n\nCara pasang: Flash ZIP ini lewat Magisk / KernelSU / APatch → Reboot.\n⚠️ Selalu siapkan akses disable modul (KSU/TWRP/Safe Mode) sebelum reboot.' \
+              "$ORDER_ID" "$API" "$DEODEX_MODE" "$PATCHES")
             curl -fsS -F "chat_id=${CHAT_ID}" \
               -F "document=@${OUTZIP}" \
               -F "caption=${CAP}" \
               "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
-            if [ -n "$ADMIN_CHAT_ID" ]; then
-              MSG=$(printf '✅ Smali Patcher SUKSES & terkirim!\nOrder: #%s\nAPI: %s | Patch: %s\nFile: %s\nChat ID Pemesan: %s' \
-                "$ORDER_ID" "$API" "$PATCHES" "$OUTZIP" "$CHAT_ID")
-              curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-                -d "chat_id=${ADMIN_CHAT_ID}" \
-                --data-urlencode "text=$MSG" >/dev/null
+            if [ -n "$ADMIN_CHAT_ID" ] && [ "$CHAT_ID" != "$ADMIN_CHAT_ID" ]; then
+              MSG=$(printf '✅ Smali Patcher SUKSES & terkirim!\nOrder: #%s | Mode: %s\nAPI: %s | Patch: %s\nFile: %s\nChat ID Pemesan: %s' \
+                "$ORDER_ID" "$DEODEX_MODE" "$API" "$PATCHES" "$OUTZIP" "$CHAT_ID")
+              curl -s -F "chat_id=${ADMIN_CHAT_ID}" \
+                -F "document=@${OUTZIP}" \
+                -F "caption=${MSG}" \
+                "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
             fi
           fi
 
-      - name: Upload Artifact (Fallback for Manual Runs)
-        if: github.event.inputs.chat_id == ''
+      - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.OUTZIP }}
           path: ${{ env.OUTZIP }}
+          retention-days: 7
 
       - name: Notify User & Admin on Failure
         if: failure()
@@ -177,7 +297,7 @@ jobs:
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
           if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            UMSG=$(printf '❌ Patch Smali Order #%s GAGAL (kemungkinan struktur services.jar ROM ini belum cocok atau file tidak valid).\nSilakan hubungi admin untuk pengecekan / refund saldo.' "$ORDER_ID")
+            UMSG=$(printf '❌ Patch Smali Order #%s GAGAL (kemungkinan struktur services.jar/vdex ROM ini belum cocok atau file tidak valid).\nSilakan hubungi admin untuk pengecekan / refund saldo.' "$ORDER_ID")
             curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
               -d "chat_id=${CHAT_ID}" \
               --data-urlencode "text=$UMSG" >/dev/null

@@ -882,8 +882,9 @@ def bridge_large_jar_via_telegram(chat_id: int, msg_id: int, fname: str = "servi
 
         asyncio.run(_dl())
         with open(local_path, "rb") as f:
-            if f.read(2) != b"PK":
-                raise RuntimeError("File services.jar bukan arsip JAR/ZIP yang valid.")
+            magic = f.read(4)
+            if magic[:2] != b"PK" and magic != b"vdex":
+                raise RuntimeError("File bukan .jar / .zip / .vdex yang valid.")
 
         file_ids = []
         with open(local_path, "rb") as f:
@@ -1932,10 +1933,13 @@ def ask_smali_upload(chat_id: int, msg_id: int = None):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = (
-        f"🧩 *Smali Patcher (`services.jar`)* — `Rp{PRICE_SMALI:,}`\n"
+        f"🧩 *Smali Patcher (`services.jar` + Auto-Deodex)* — `Rp{PRICE_SMALI:,}`\n"
         "_Support Android 10–17 | Output langsung Modul ZIP Magisk / KernelSU / APatch (±1–2 menit)._\n\n"
-        "📤 *Langkah 1:* Kirim file `services.jar` langsung ke chat ini, atau kirim link download (Google Drive / `tmpfiles.org`).\n\n"
-        "⚠️ *Syarat File:* Ukuran wajib `>= 1 MB` (sudah deodex / ada `classes.dex`). Bot cek ukuran *gratis* sebelum bayar."
+        "📤 *Langkah 1:* Kirim salah satu file berikut langsung ke chat ini (atau kirim link Google Drive publik):\n"
+        "• `services.jar` (jika sudah deodex `>= 1 MB`), *ATAU*\n"
+        "• `services.vdex` (dari `/system/framework/oat/arm64/services.vdex` — *Auto-Deodex!*), *ATAU*\n"
+        "• File `.zip` berisi `services.jar` + `services.vdex` (*direkomendasikan untuk ROM Stock!*)\n\n"
+        "⚠️ *Syarat:* Ukuran wajib `>= 1 MB`. Bot cek ukuran *gratis* sebelum bayar."
     )
     if msg_id:
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
@@ -2387,14 +2391,14 @@ def handle_document(msg):
     doc = msg.document
     fname = (doc.file_name or "").lower()
     if st and st.get("step") == "wait_smali_jar":
-        if not fname.endswith(".jar"):
-            return bot.reply_to(msg, "File harus berekstensi `.jar` (contoh: `services.jar`).", parse_mode="Markdown")
+        if not fname.endswith((".jar", ".vdex", ".zip")):
+            return bot.reply_to(msg, "File harus berekstensi `.jar`, `.vdex`, atau `.zip` (berisi `services.vdex` + `services.jar`).", parse_mode="Markdown")
         fsize = doc.file_size or 0
         if fsize < 1_000_000:
             return bot.reply_to(
                 msg,
                 f"❌ Ukuran `{doc.file_name}` hanya `{fsize/1024:.1f} KB` (< 1 MB).\n"
-                "File ini masih *odex/stripped* (kodenya terpisah di `oat/services.vdex`), sehingga *belum didukung*.\n"
+                "Jika ROM Anda masih odex, kirim file `services.vdex` (dari `/system/framework/oat/arm64/services.vdex`) atau `.zip` berisi `services.jar` + `services.vdex` agar bot bisa *Auto-Deodex*.\n"
                 "_Tidak ada biaya yang dipotong._",
                 parse_mode="Markdown",
             )
