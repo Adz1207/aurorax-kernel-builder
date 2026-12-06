@@ -88,6 +88,7 @@ DEFAULT_CATALOG = [
     ("sweet", "Redmi Note 10 Pro ( sweet )", "zelodev/kernel_xiaomi_sm6150", "zelo-13", "sweet_defconfig", "Image.gz"),
     ("ginkgo", "Redmi Note 8 ( ginkgo )", "FlopKernel-Series/flop_trinket-mi_kernel", "floppy-unity", "ginkgo-stock_defconfig", "Image.gz"),
     ("joyeuse", "Redmi Note 9 Pro ( joyeuse )", "clarencelol/kernel_xiaomi_sm6250", "kinesis-v29", "vendor/atoll-perf_defconfig", "Image.gz"),
+    ("moonstone", "POCO X5 5G ( moonstone )", "crdroidandroid/android_kernel_xiaomi_sm6375", "17.0", "moonstone_defconfig", "Image.gz"),
 ]
 
 db = sqlite3.connect("orders.db", check_same_thread=False)
