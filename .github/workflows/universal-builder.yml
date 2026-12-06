@@ -169,7 +169,7 @@ jobs:
             LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            KCFLAGS="-Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=misleading-indentation -Wno-error=enum-conversion -Wno-error=implicit-fallthrough -Wno-error=pointer-bool-conversion -Wno-error=address-of-packed-member -Wno-error=strict-prototypes" \
+            KCFLAGS="-Wno-error" \
             "${{ github.event.inputs.image }}"
 
       - name: Package AnyKernel3 & Deliver to Telegram
