@@ -28,11 +28,58 @@ jobs:
           tar -xzf clang.tar.gz -C $HOME/clang
           rm -f clang.tar.gz
 
-      - name: Integrate LyraVoid/FinaSU Built-in
+      - name: Integrate LyraVoid/FinaSU Built-in & Linux 5.4 Compat Patches
         run: |
           rm -f localversion*
           printf '' > .scmversion
           curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/main/kernel/setup.sh" | bash -s main
+
+          # Linux < 5.8 compat: <linux/pgtable.h> -> <asm/pgtable.h>
+          if [ ! -f include/linux/pgtable.h ]; then
+            grep -rl "linux/pgtable.h" drivers/kernelsu/ | xargs -r sed -i 's|<linux/pgtable.h>|<asm/pgtable.h>|g'
+          fi
+
+          # Linux 5.4 compat: backport path_umount if missing
+          if ! grep -q "int path_umount(" fs/namespace.c; then
+            python3 - << 'EOF'
+          p = "fs/namespace.c"
+          s = open(p).read()
+          bp = """static int can_umount(const struct path *path, int flags)
+          {
+          \tstruct mount *mnt = real_mount(path->mnt);
+
+          \tif (!may_mount())
+          \t\treturn -EPERM;
+          \tif (path->dentry != path->mnt->mnt_root)
+          \t\treturn -EINVAL;
+          \tif (!check_mnt(mnt))
+          \t\treturn -EINVAL;
+          \tif (mnt->mnt.mnt_flags & MNT_LOCKED)
+          \t\treturn -EINVAL;
+          \tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+          \t\treturn -EPERM;
+          \treturn 0;
+          }
+
+          int path_umount(struct path *path, int flags)
+          {
+          \tstruct mount *mnt = real_mount(path->mnt);
+          \tint ret;
+
+          \tret = can_umount(path, flags);
+          \tif (!ret)
+          \t\tret = do_umount(mnt, flags);
+
+          \tdput(path->dentry);
+          \tmntput_no_expire(mnt);
+          \treturn ret;
+          }
+
+          int ksys_umount("""
+          assert "int ksys_umount(" in s, "ksys_umount not found"
+          open(p, "w").write(s.replace("int ksys_umount(", bp, 1))
+          EOF
+          fi
 
       - name: Configure & Compile Vertex-Awakened + FinaSU
         run: |
