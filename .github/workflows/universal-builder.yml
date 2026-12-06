@@ -21,13 +21,14 @@ on:
         default: "Image.gz"
         type: string
       mode:
-        description: "Build mode (folkpatch / ksun)"
+        description: "Build mode (folkpatch / ksun / finasu)"
         required: true
         default: "folkpatch"
         type: choice
         options:
           - folkpatch
           - ksun
+          - finasu
       brand:
         description: "Custom uname brand"
         required: true
@@ -116,6 +117,8 @@ jobs:
           open(p, "w").write(s.replace("int ksys_umount(", bp, 1))
           EOF
             fi
+          elif [ "${{ github.event.inputs.mode }}" = "finasu" ]; then
+            curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/main/kernel/setup.sh" | bash -s main
           fi
 
       - name: Configure Kernel
@@ -134,12 +137,19 @@ jobs:
               --disable KSU_MANUAL_HOOK \
               --disable KSU_KPROBES_HOOK \
               --enable KSU_SYSCALL_TABLE_HOOK
+          elif [ "${{ github.event.inputs.mode }}" = "finasu" ]; then
+            ./scripts/config --file out/.config \
+              --enable KSU \
+              --enable KSU_HOOK_TRACEPOINT \
+              --enable KSU_DYNAMIC_MANAGER \
+              --enable KPROBES \
+              --enable EXT4_FS
           fi
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
           echo "=== Verifikasi Config ==="
           grep -E "CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_OVERLAY_FS" out/.config
           grep -qx "CONFIG_KALLSYMS_ALL=y" out/.config || { echo "GAGAL: CONFIG_KALLSYMS_ALL tidak aktif!"; exit 1; }
-          if [ "${{ github.event.inputs.mode }}" = "ksun" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "ksun" ] || [ "${{ github.event.inputs.mode }}" = "finasu" ]; then
             grep -qx "CONFIG_KSU=y" out/.config || { echo "GAGAL: CONFIG_KSU tidak aktif!"; exit 1; }
           fi
 

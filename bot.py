@@ -1172,6 +1172,7 @@ def ask_mode(chat_id: int, label: str, msg_id: int = None):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("FolkPatch / APatch (KALLSYMS_ALL)", callback_data="pickmode:folkpatch"))
     kb.add(InlineKeyboardButton("KernelSU-Next Legacy (4.19)", callback_data="pickmode:ksun"))
+    kb.add(InlineKeyboardButton("🔥 FinaSU Built-in (Khusus 5.4+)", callback_data="pickmode:finasu"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = f"Target: *{label}*\nPilih mode build:"
     if msg_id:
@@ -2326,7 +2327,7 @@ def pick_mode_cb(c):
     if not st:
         return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
     mode = c.data.split(":")[1]
-    if mode not in ("folkpatch", "ksun"):
+    if mode not in ("folkpatch", "ksun", "finasu"):
         return
     st["mode"] = mode
     st["step"] = "pick_brand"
