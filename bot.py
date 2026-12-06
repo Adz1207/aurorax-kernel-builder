@@ -89,7 +89,7 @@ DEFAULT_CATALOG = [
     ("ginkgo", "Redmi Note 8 ( ginkgo )", "FlopKernel-Series/flop_trinket-mi_kernel", "floppy-unity", "ginkgo-stock_defconfig", "Image.gz"),
     ("joyeuse", "Redmi Note 9 Pro ( joyeuse )", "clarencelol/kernel_xiaomi_sm6250", "kinesis-v29", "vendor/atoll-perf_defconfig", "Image.gz"),
     ("moonstone", "POCO X5 5G ( moonstone )", "mayuresh2543/kernel_xiaomi_stone", "17", "stone_defconfig", "Image"),
-    ("fogos", "Moto G45 5G ( fogos )", "LineageOS/android_kernel_motorola_sm6375", "lineage-24.0", "vendor/holi-qgki_defconfig", "Image"),
+    ("a045f", "Samsung Galaxy A04 ( a045f )", "A04-Trees-and-ROMs/android_kernel_samsung_a04", "lineage-22.2", "a04_defconfig", "Image.gz"),
 ]
 
 db = sqlite3.connect("orders.db", check_same_thread=False)
@@ -1124,27 +1124,39 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
 
 
 PAGE_SIZE = 5
+BRAND_GROUPS = [
+    ("xiaomi", "Xiaomi / POCO"),
+    ("samsung", "Samsung"),
+    ("transsion", "Infinix / Itel / Tecno"),
+    ("other", "Merk Lainnya"),
+]
+
+
+def classify_device_brand(codename: str, label: str, repo: str) -> str:
+    s = f"{codename} {label} {repo}".lower()
+    if any(k in s for k in ("xiaomi", "redmi", "poco", "mi ", "moonstone", "stone", "lavender", "chime", "fog", "spes", "alioth", "munch", "apollo", "surya", "vayu", "sweet", "ginkgo", "joyeuse")):
+        if "fogos" not in s and "motorola" not in s:
+            return "xiaomi"
+    if any(k in s for k in ("samsung", "galaxy", "a04", "a05", "a06", "a12", "a13", "a14", "a15", "m11", "m12")):
+        return "samsung"
+    if any(k in s for k in ("infinix", "itel", "tecno", "transsion")):
+        return "transsion"
+    return "other"
+
+
+def get_catalog_by_brand(brand_key: str) -> list:
+    return [row for row in get_catalog() if classify_device_brand(row[0], row[1], row[2]) == brand_key]
 
 
 def build_main_menu(page: int = 0):
-    items = get_catalog()
-    total_pages = max(1, (len(items) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = max(0, min(page, total_pages - 1))
-    start = page * PAGE_SIZE
-    chunk = items[start : start + PAGE_SIZE]
-
     kb = InlineKeyboardMarkup()
-    for codename, label, *_ in chunk:
-        kb.add(InlineKeyboardButton(f"📱 {label}", callback_data=f"dev:{codename}"))
-
-    if total_pages > 1:
-        nav = []
-        if page > 0:
-            nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"page:{page - 1}"))
-        nav.append(InlineKeyboardButton(f"📄 {page + 1}/{total_pages}", callback_data="noop"))
-        if page < total_pages - 1:
-            nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"page:{page + 1}"))
-        kb.row(*nav)
+    counts = {k: len(get_catalog_by_brand(k)) for k, _ in BRAND_GROUPS}
+    btns = []
+    for k, title in BRAND_GROUPS:
+        badge = f" ({counts[k]})" if counts[k] > 0 else ""
+        btns.append(InlineKeyboardButton(f"📱 {title}{badge}", callback_data=f"merek:{k}:0"))
+    for i in range(0, len(btns), 2):
+        kb.row(*btns[i : i + 2])
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
     kb.add(InlineKeyboardButton(f"🔥 FinaSU Built-in (GKI > 5.10) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
@@ -1164,8 +1176,43 @@ def build_main_menu(page: int = 0):
         f"• Kernel / FinaSU Built-in (*AuroraX*): `Rp{PRICE_AURORA:,}`\n"
         f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
-        f"📱 *Pilih Device (< 5.10)* _(Halaman {page + 1}/{total_pages})_:"
+        "📱 *Pilih Merk HP (Kernel < 5.10)* atau pilih layanan di bawah:"
     )
+    return text, kb
+
+
+def build_brand_menu(brand_key: str, page: int = 0):
+    title = dict(BRAND_GROUPS).get(brand_key, "Device")
+    items = get_catalog_by_brand(brand_key)
+    total_pages = max(1, (len(items) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(0, min(page, total_pages - 1))
+    start = page * PAGE_SIZE
+    chunk = items[start : start + PAGE_SIZE]
+
+    kb = InlineKeyboardMarkup()
+    for codename, label, *_ in chunk:
+        kb.add(InlineKeyboardButton(f"📱 {label}", callback_data=f"dev:{codename}"))
+
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"merek:{brand_key}:{page - 1}"))
+        nav.append(InlineKeyboardButton(f"📄 {page + 1}/{total_pages}", callback_data="noop"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"merek:{brand_key}:{page + 1}"))
+        kb.row(*nav)
+
+    kb.add(InlineKeyboardButton(f"➕ Request Codename {title}", callback_data="dev:request"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+
+    if items:
+        text = f"📱 *Katalog {title}* _(Halaman {page + 1}/{total_pages})_\n\nPilih tipe HP Anda:"
+    else:
+        text = (
+            f"📱 *Katalog {title}*\n\n"
+            f"Belum ada preset otomatis untuk *{title}*.\n"
+            "Klik tombol *Request Codename* di bawah (atau kirim `boot.img` di menu `🔍 Cek boot.img`) agar admin mencarikan source kernel yang cocok!"
+        )
     return text, kb
 
 
@@ -1605,6 +1652,19 @@ def cb_page(c):
     except ValueError:
         page = 0
     text, kb = build_main_menu(page)
+    bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+    bot.answer_callback_query(c.id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("merek:"))
+def cb_merek(c):
+    parts = c.data.split(":")
+    brand_key = parts[1] if len(parts) > 1 else "xiaomi"
+    try:
+        page = int(parts[2]) if len(parts) > 2 else 0
+    except ValueError:
+        page = 0
+    text, kb = build_brand_menu(brand_key, page)
     bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
     bot.answer_callback_query(c.id)
 
