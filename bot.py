@@ -101,6 +101,10 @@ DEFAULT_CATALOG = [
     ("rosemary", "Redmi Note 10S ( rosemary )", "silont-project/kernel_xiaomi_rosemary", "saponaria-r3", "rosemary_defconfig", "Image.gz-dtb"),
     ("veux", "POCO X4 Pro / RN11 Pro 5G ( veux )", "dereference23/kernel_xiaomi_sm6375", "main", "veux_defconfig", "Image"),
     ("a045f", "Samsung Galaxy A04 ( a045f )", "A04-Trees-and-ROMs/android_kernel_samsung_a04", "lineage-22.2", "a04_defconfig", "Image.gz"),
+    ("a12s", "Samsung Galaxy A12 Nacho ( a12s )", "rsuntk/android_kernel_samsung_a12s", "C", "exynos850-a12snsxx_defconfig", "Image"),
+    ("a32", "Samsung Galaxy A32 4G ( a32 )", "realahnet/android_kernel_samsung_a32", "stock/A325FXXSADXG1", "a32_defconfig", "Image.gz"),
+    ("a71", "Samsung Galaxy A71 ( a71 )", "LineageOS/android_kernel_samsung_a71", "lineage-24.0", "a71_defconfig", "Image.gz-dtb"),
+    ("le7n", "Tecno Pova Neo ( le7n )", "async202/android_kernel_tecno_le7n", "master", "le7n_defconfig", "Image.gz"),
     ("x00td", "ASUS ZenFone Max Pro M1 ( X00TD )", "LineageOS/android_kernel_asus_sdm660", "lineage-24.0", "vendor/sdm660-perf_defconfig", "Image.gz-dtb"),
     ("rmx2001", "Realme 6 ( RMX2001 )", "realme-mt6785-devs/android_kernel_realme_mt6785", "lineage-24.0", "k85v1_64_k419_defconfig", "Image.gz"),
 ]
@@ -1273,9 +1277,9 @@ def classify_device_brand(codename: str, label: str, repo: str) -> str:
     if any(k in s for k in ("xiaomi", "redmi", "poco", "mi ", "moonstone", "stone", "lavender", "chime", "fog", "spes", "alioth", "munch", "apollo", "surya", "vayu", "sweet", "ginkgo", "joyeuse")):
         if "fogos" not in s and "motorola" not in s:
             return "xiaomi"
-    if any(k in s for k in ("samsung", "galaxy", "a04", "a05", "a06", "a12", "a13", "a14", "a15", "m11", "m12")):
+    if any(k in s for k in ("samsung", "galaxy", "a04", "a05", "a06", "a12", "a13", "a14", "a15", "a32", "a51", "a71", "m11", "m12")):
         return "samsung"
-    if any(k in s for k in ("infinix", "itel", "tecno", "transsion")):
+    if any(k in s for k in ("infinix", "itel", "tecno", "transsion", "le7n")):
         return "transsion"
     return "other"
 
@@ -1340,11 +1344,18 @@ def build_brand_menu(brand_key: str, page: int = 0):
             nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"merek:{brand_key}:{page + 1}"))
         kb.row(*nav)
 
+    if brand_key == "transsion":
+        kb.add(InlineKeyboardButton("🔥 Infinix/Tecno/Itel Baru (GKI 5.10–6.12 FinaSU)", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"➕ Request Codename {title}", callback_data="dev:request"))
     kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
 
     if items:
-        text = f"📱 *Katalog {title}* _(Halaman {page + 1}/{total_pages})_\n\nPilih tipe HP Anda:"
+        extra_note = (
+            "\n_Catatan: Seri Infinix / Tecno / Itel terbaru (Note 30/40, GT 20/30, Pova 5/6, Itel RS4/P55) memakai GKI 5.10–6.12 — klik tombol FinaSU Built-in di bawah!_"
+            if brand_key == "transsion"
+            else ""
+        )
+        text = f"📱 *Katalog {title}* _(Halaman {page + 1}/{total_pages})_{extra_note}\n\nPilih tipe HP Anda:"
     else:
         text = (
             f"📱 *Katalog {title}*\n\n"
