@@ -39,6 +39,25 @@ jobs:
             grep -rl "linux/pgtable.h" drivers/kernelsu/ | xargs -r sed -i 's|<linux/pgtable.h>|<asm/pgtable.h>|g'
           fi
 
+          # Linux < 5.7 compat: TWA_RESUME -> true
+          if ! grep -q "TWA_RESUME" include/linux/task_work.h; then
+            grep -rl "TWA_RESUME" drivers/kernelsu/ | xargs -r sed -i 's/\bTWA_RESUME\b/true/g'
+          fi
+
+          # Linux < 5.9 compat: fsnotify_ops.handle_inode_event -> handle_event
+          if ! grep -q "handle_inode_event" include/linux/fsnotify_backend.h; then
+            python3 - << 'EOF'
+          p = "drivers/kernelsu/manager/pkg_observer.c"
+          s = open(p).read()
+          old_sig = "static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct inode *inode, struct inode *dir,\n                                  const struct qstr *file_name, u32 cookie)"
+          new_sig = "static int ksu_handle_inode_event(struct fsnotify_group *group, struct inode *inode, u32 mask,\n                                  const void *data, int data_type, const struct qstr *file_name,\n                                  u32 cookie, struct fsnotify_iter_info *iter_info)"
+          assert old_sig in s, "ksu_handle_inode_event signature not found"
+          s = s.replace(old_sig, new_sig, 1)
+          s = s.replace(".handle_inode_event = ksu_handle_inode_event,", ".handle_event = ksu_handle_inode_event,", 1)
+          open(p, "w").write(s)
+          EOF
+          fi
+
           # Linux 5.4 compat: backport path_umount if missing
           if ! grep -q "int path_umount(" fs/namespace.c; then
             python3 - << 'EOF'
