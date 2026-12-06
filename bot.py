@@ -320,7 +320,7 @@ def inspect_boot_bytes(raw: bytes) -> dict:
         if end != -1:
             try:
                 cfg_txt = gzip.decompress(img[pos + 8 : end]).decode("utf-8", errors="ignore")
-                for key in ("CONFIG_KALLSYMS", "CONFIG_KALLSYMS_ALL", "CONFIG_OVERLAY_FS", "CONFIG_KPROBES"):
+                for key in ("CONFIG_KALLSYMS", "CONFIG_KALLSYMS_ALL", "CONFIG_OVERLAY_FS", "CONFIG_KPROBES", "CONFIG_KSU", "CONFIG_CFI_CLANG"):
                     if f"{key}=y" in cfg_txt:
                         cfg_status[key] = "y"
                     elif f"# {key} is not set" in cfg_txt:
@@ -394,7 +394,7 @@ def inspect_anykernel_zip_bytes(raw: bytes) -> dict:
         if end != -1:
             try:
                 cfg_txt = gzip.decompress(img[pos + 8 : end]).decode("utf-8", errors="ignore")
-                for key in ("CONFIG_KALLSYMS", "CONFIG_KALLSYMS_ALL", "CONFIG_OVERLAY_FS", "CONFIG_KPROBES", "CONFIG_KSU"):
+                for key in ("CONFIG_KALLSYMS", "CONFIG_KALLSYMS_ALL", "CONFIG_OVERLAY_FS", "CONFIG_KPROBES", "CONFIG_KSU", "CONFIG_CFI_CLANG"):
                     if f"{key}=y" in cfg_txt:
                         cfg_status[key] = "y"
                     elif f"# {key} is not set" in cfg_txt:
@@ -441,13 +441,28 @@ def format_scan_report(res: dict) -> str:
     ovl = cfg.get("CONFIG_OVERLAY_FS", "tidak terbaca")
     kpr = cfg.get("CONFIG_KPROBES", "tidak terbaca")
     ksu = cfg.get("CONFIG_KSU", "-")
+    cfi = cfg.get("CONFIG_CFI_CLANG", "-")
+
+    warnings = []
+    if cfi == "y":
+        warnings.append("⚠️ Terdeteksi `CONFIG_CFI_CLANG=y` (QGKI/`vendor_dlkm` terkunci). Jika `KALLSYMS_ALL=y`, cukup patch stock `boot.img` langsung tanpa mengganti kernel Image.")
+    if ksu == "y":
+        warnings.append("ℹ️ Kernel sudah tertanam KSU. Jika driver KSU sudah lawas, order mode *KSUN* untuk auto-update ke versi terbaru, atau *FolkPatch/APatch/Aster* (KSU lama dibersihkan otomatis).")
 
     if is_gki:
-        rec = "Kernel ini *GKI 5.10+* — bisa langsung pakai *FinaSU Built-in (GKI > 5.10)* atau LKM!"
+        rec = "Kernel ini *GKI 5.10+* — bisa langsung pakai *FinaSU Built-in (GKI 5.10–6.12)* atau LKM!"
     elif k_all == "y" and ovl == "y":
-        rec = "Kernel ini *SUDAH support FolkPatch* tanpa recompile! Anda tetap bisa order jika ingin *KernelSU-Next Legacy* atau *Custom Brand*."
+        rec = "Kernel ini *SUDAH support FolkPatch / APatch / Aster* tanpa recompile! Anda tetap bisa order jika ingin update *KSUN terbaru* atau *Custom Brand*."
     else:
         rec = "Kernel ini *perlu recompile* (`CONFIG_KALLSYMS_ALL` belum aktif / non-GKI < 5.10). Klik tombol di bawah untuk langsung order!"
+    if warnings:
+        rec = rec + "\n" + "\n".join(warnings)
+
+    extra_cfg = ""
+    if ksu != "-":
+        extra_cfg += f"- `CONFIG_KSU`: `{ksu}`\n"
+    if cfi != "-":
+        extra_cfg += f"- `CONFIG_CFI_CLANG`: `{cfi}`\n"
 
     if res.get("source") == "anykernel":
         extra = ""
@@ -455,7 +470,6 @@ def format_scan_report(res: dict) -> str:
             extra += f"- AnyKernel: `{res['ak3_string']}`\n"
         if res.get("ak3_codename"):
             extra += f"- Codename terdeteksi: `{res['ak3_codename']}`\n"
-        ksu_line = f"- `CONFIG_KSU`: `{ksu}`\n" if ksu != "-" else ""
         return (
             "*Hasil Scan AnyKernel3 `.zip`*\n"
             f"{extra}"
@@ -464,7 +478,7 @@ def format_scan_report(res: dict) -> str:
             f"- `CONFIG_KALLSYMS_ALL`: `{k_all}`\n"
             f"- `CONFIG_OVERLAY_FS`: `{ovl}`\n"
             f"- `CONFIG_KPROBES`: `{kpr}`\n"
-            f"{ksu_line}\n"
+            f"{extra_cfg}\n"
             f"*Rekomendasi:*\n{rec}"
         )
 
@@ -474,7 +488,8 @@ def format_scan_report(res: dict) -> str:
         f"- Boot Header: `v{res['hdr_ver']}` | Kompresi: `{res['comp']}` | Kernel: `{res['k_mb']:.1f} MB`\n"
         f"- `CONFIG_KALLSYMS_ALL`: `{k_all}`\n"
         f"- `CONFIG_OVERLAY_FS`: `{ovl}`\n"
-        f"- `CONFIG_KPROBES`: `{kpr}`\n\n"
+        f"- `CONFIG_KPROBES`: `{kpr}`\n"
+        f"{extra_cfg}\n"
         f"*Rekomendasi:*\n{rec}"
     )
 
