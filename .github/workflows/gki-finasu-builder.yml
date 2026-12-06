@@ -1,0 +1,181 @@
+name: AuroraX GKI FinaSU Built-in Builder (> 5.10)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gki_branch:
+        description: "AOSP GKI LTS branch"
+        required: true
+        default: "android14-6.1-lts"
+        type: choice
+        options:
+          - android13-5.15-lts
+          - android14-6.1-lts
+          - android15-6.6-lts
+      brand:
+        description: "Custom uname brand"
+        required: true
+        default: "AuroraX"
+        type: string
+      chat_id:
+        description: "Telegram user chat_id (optional for manual test)"
+        required: false
+        default: ""
+        type: string
+      order_id:
+        description: "Order ID"
+        required: true
+        default: "GKIMANUAL"
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install Dependencies & ZyC Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
+            libssl-dev libelf-dev lz4 python3 zip jq git
+          mkdir -p $HOME/clang
+          URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases/latest | jq -r '.assets[0].browser_download_url')
+          curl -fL "$URL" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C $HOME/clang
+          rm -f clang.tar.gz
+
+      - name: Clone Official AOSP GKI Kernel & Integrate FinaSU Built-in
+        env:
+          GKI_BRANCH: ${{ github.event.inputs.gki_branch }}
+        run: |
+          git clone --depth=1 --branch "$GKI_BRANCH" https://android.googlesource.com/kernel/common kernel
+          cd kernel
+          rm -f localversion*
+          printf '' > .scmversion
+          curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/main/kernel/setup.sh" | bash -s main
+
+      - name: Configure & Build GKI Kernel (FinaSU Built-in)
+        env:
+          BRAND: ${{ github.event.inputs.brand }}
+        run: |
+          cd kernel
+          export PATH="$HOME/clang/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER="$BRAND"
+          export KBUILD_BUILD_HOST="AuroraX"
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+
+          make -j$(nproc) $MAKE_ARGS gki_defconfig
+
+          # Enable FinaSU built-in + fast ThinLTO + clean brand
+          scripts/config --file out/.config \
+            -e KSU \
+            -e KSU_HOOK_TRACEPOINT \
+            -e KSU_DYNAMIC_MANAGER \
+            -e KPROBES \
+            -e OVERLAY_FS \
+            -d LTO_CLANG_FULL \
+            -e LTO_CLANG_THIN \
+            -d DEBUG_INFO_DWARF4 \
+            -d DEBUG_INFO_DWARF5 \
+            -d DEBUG_INFO_BTF \
+            -e DEBUG_INFO_NONE \
+            -d LOCALVERSION_AUTO \
+            --set-str LOCALVERSION "-${BRAND}"
+
+          make -j$(nproc) $MAKE_ARGS olddefconfig
+          grep -E "^CONFIG_(KSU|KPROBES|OVERLAY_FS|LOCALVERSION|LTO_CLANG)" out/.config || true
+          make -j$(nproc) $MAKE_ARGS Image
+          test -f out/arch/arm64/boot/Image
+
+      - name: Package AnyKernel3 & Deliver to Telegram
+        env:
+          GKI_BRANCH: ${{ github.event.inputs.gki_branch }}
+          BRAND: ${{ github.event.inputs.brand }}
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+          ORDER_ID: ${{ github.event.inputs.order_id }}
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          cp kernel/out/arch/arm64/boot/Image AnyKernel3/Image
+          cat << EOF > AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=${BRAND} GKI FinaSU Built-in (${GKI_BRANCH})
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          supported.versions=
+          supported.patchlevels=
+          '; }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          EOF
+          OUTZIP="${BRAND}-FinaSU-${GKI_BRANCH}-${ORDER_ID}.zip"
+          (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
+          ls -lh "$OUTZIP"
+          echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
+
+          if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
+            CAP=$(printf '✅ Order GKI FinaSU Built-in #%s SELESAI!\nBranch: %s | Brand: %s\n\nCara pasang: Flash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher.\n⚠️ Selalu backup boot.img asli sebelum flash.' \
+              "$ORDER_ID" "$GKI_BRANCH" "$BRAND")
+            curl -fsS -F "chat_id=${CHAT_ID}" \
+              -F "document=@${OUTZIP}" \
+              -F "caption=${CAP}" \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
+            if [ -n "$ADMIN_CHAT_ID" ]; then
+              MSG=$(printf '✅ GKI FinaSU SUKSES & terkirim!\nOrder: #%s\nBranch: %s | Brand: %s\nFile: %s\nChat ID Pemesan: %s' \
+                "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$OUTZIP" "$CHAT_ID")
+              curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+                -d "chat_id=${ADMIN_CHAT_ID}" \
+                --data-urlencode "text=$MSG" >/dev/null
+            fi
+          fi
+
+      - name: Upload Artifact (Fallback for Manual Runs)
+        if: github.event.inputs.chat_id == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.OUTZIP }}
+          path: ${{ env.OUTZIP }}
+
+      - name: Notify User & Admin on Failure
+        if: failure()
+        env:
+          GKI_BRANCH: ${{ github.event.inputs.gki_branch }}
+          BRAND: ${{ github.event.inputs.brand }}
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+          ORDER_ID: ${{ github.event.inputs.order_id }}
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+        run: |
+          if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
+            UMSG=$(printf '❌ Build GKI FinaSU Order #%s GAGAL. Silakan hubungi admin untuk pengecekan / refund saldo.' "$ORDER_ID")
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${CHAT_ID}" \
+              --data-urlencode "text=$UMSG" >/dev/null
+          fi
+          if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
+            AMSG=$(printf '❌ GKI FinaSU GAGAL Order #%s (%s | %s).\nChat ID: %s\nLog: %s/%s/actions/runs/%s' \
+              "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$CHAT_ID" \
+              "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${ADMIN_CHAT_ID}" \
+              --data-urlencode "text=$AMSG" >/dev/null
+          fi

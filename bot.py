@@ -39,8 +39,14 @@ PRICE_PRIORITY = 10000
 REFERRAL_PCT = 10
 EST_MIN_BUILD = 15
 EST_MIN_SMALI = 2
+EST_MIN_GKI = 18
 DEFAULT_MONTHLY_LIMIT_MIN = 1900
 DEFAULT_DAILY_LIMIT_MIN = 0
+GKI_FINASU_BRANCHES = [
+    ("android13-5.15-lts", "Android 13 — Kernel 5.15 GKI"),
+    ("android14-6.1-lts", "Android 14 — Kernel 6.1 GKI"),
+    ("android15-6.6-lts", "Android 15 — Kernel 6.6 GKI"),
+]
 ALLOWED_PARTS = ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img")
 SMALI_PATCHES = [
     ("mock-hide", "Mock Location (Hide)"),
@@ -159,6 +165,17 @@ db.execute(
         jar_source TEXT,
         api INT,
         patches TEXT,
+        amount INT,
+        status TEXT
+    )"""
+)
+db.execute(
+    """CREATE TABLE IF NOT EXISTS gki_finasu_orders(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        chat_id INT,
+        gki_branch TEXT,
+        brand TEXT,
         amount INT,
         status TEXT
     )"""
@@ -692,6 +709,27 @@ def trigger_gh_smali(oid: str, chat_id: int, jar_source: str, api: int, patches:
     return r.status_code == 204, r.status_code
 
 
+def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str) -> tuple[bool, int]:
+    r = requests.post(
+        f"https://api.github.com/repos/{GH_REPO}/actions/workflows/gki-finasu-builder.yml/dispatches",
+        headers={
+            "Authorization": f"Bearer {GH_TOKEN}",
+            "Accept": "application/vnd.github+json",
+        },
+        json={
+            "ref": "main",
+            "inputs": {
+                "gki_branch": gki_branch,
+                "brand": brand,
+                "chat_id": str(chat_id),
+                "order_id": oid,
+            },
+        },
+        timeout=15,
+    )
+    return r.status_code == 204, r.status_code
+
+
 def bridge_large_jar_via_telegram(chat_id: int, msg_id: int, fname: str = "services.jar") -> str:
     if not (TG_API_ID and TG_API_HASH):
         raise RuntimeError("File > 19 MB membutuhkan TG_API_ID/TG_API_HASH atau link Google Drive publik.")
@@ -862,6 +900,30 @@ def start_smali_order(oid: str, override_quota: bool = False) -> tuple[bool, str
     return False, f"http:{code}"
 
 
+def start_gki_finasu_order(oid: str, override_quota: bool = False) -> tuple[bool, str]:
+    row = db.execute(
+        "SELECT user_id, chat_id, gki_branch, brand FROM gki_finasu_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return False, "not_found"
+    uid, chat_id, gki_branch, brand = row
+    if not override_quota:
+        q_ok, reason, *_ = check_quota(EST_MIN_GKI)
+        if not q_ok:
+            db.execute("UPDATE gki_finasu_orders SET status='quota_hold' WHERE order_id=?", (oid,))
+            db.commit()
+            notify_admin_quota_exceeded("gki", oid, uid, f"{gki_branch} | {brand}", EST_MIN_GKI, reason)
+            return True, "quota_hold"
+    ok, code = trigger_gh_gki_finasu(oid, chat_id, gki_branch, brand)
+    if ok:
+        record_gh_usage("gki", oid, EST_MIN_GKI)
+        db.execute("UPDATE gki_finasu_orders SET status='building' WHERE order_id=?", (oid,))
+        db.commit()
+        return True, "started"
+    return False, f"http:{code}"
+
+
 def enqueue_build(oid: str, override_quota: bool = False) -> tuple[bool, str]:
     if not override_quota:
         q_ok, reason, *_ = check_quota(EST_MIN_BUILD)
@@ -894,6 +956,14 @@ def process_queue_once(override_quota: bool = False) -> bool:
             if ok and st == "started":
                 bot.send_message(schat, f"✅ Kuota server sudah reset! Order Smali Patcher *#{soid}* (API {sapi}) sekarang mulai diproses (±1–2 menit).", parse_mode="Markdown")
                 bot.send_message(ADMIN_ID, f"🔄 Auto-jalan Smali Order #{soid} setelah kuota reset.")
+    if check_quota(EST_MIN_GKI)[0]:
+        w_gki = db.execute("SELECT order_id, chat_id, gki_branch, brand FROM gki_finasu_orders WHERE status='quota_wait' ORDER BY rowid ASC LIMIT 1").fetchone()
+        if w_gki:
+            goid, gchat, gbr, gbrand = w_gki
+            ok, st = start_gki_finasu_order(goid)
+            if ok and st == "started":
+                bot.send_message(gchat, f"✅ Kuota server sudah reset! Order GKI FinaSU *#{goid}* ({gbr} | {gbrand}) sekarang mulai di-build (±15 menit).", parse_mode="Markdown")
+                bot.send_message(ADMIN_ID, f"🔄 Auto-jalan GKI FinaSU Order #{goid} setelah kuota reset.")
     if check_quota(EST_MIN_BUILD)[0]:
         db.execute("UPDATE orders_v3 SET status='queued' WHERE status='quota_wait'")
         db.commit()
@@ -1075,6 +1145,7 @@ def build_main_menu(page: int = 0):
         kb.row(*nav)
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
+    kb.add(InlineKeyboardButton(f"🔥 FinaSU Built-in (GKI > 5.10) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - Rp{PRICE_SMALI:,}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
     kb.row(
@@ -1084,14 +1155,14 @@ def build_main_menu(page: int = 0):
 
     text = (
         "⚡ *AuroraX Kernel Builder*\n"
-        "_Recompile Kernel Android (< 5.10), Smali Patcher & Extract Partisi ROM_\n\n"
+        "_Kernel (< 5.10 & GKI > 5.10 FinaSU Built-in), Smali Patcher & Extract ROM_\n\n"
         "💰 *Daftar Harga:*\n"
         f"• Extract Partisi ROM `.zip`: `Rp{PRICE_EXTRACT:,}`\n"
         f"• Smali Patcher (`services.jar`): `Rp{PRICE_SMALI:,}`\n"
-        f"• Recompile Brand *AuroraX*: `Rp{PRICE_AURORA:,}`\n"
-        f"• Recompile *Custom Brand*: `Rp{PRICE_CUSTOM_BRAND:,}`\n"
+        f"• Kernel / FinaSU Built-in (*AuroraX*): `Rp{PRICE_AURORA:,}`\n"
+        f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
-        f"📱 *Pilih Device* _(Halaman {page + 1}/{total_pages})_:"
+        f"📱 *Pilih Device (< 5.10)* _(Halaman {page + 1}/{total_pages})_:"
     )
     return text, kb
 
@@ -1337,6 +1408,38 @@ def pay_with_balance(c):
             add_balance(uid, amt)
             bot.answer_callback_query(c.id, f"Gagal trigger server ({state}), saldo dikembalikan.")
             bot.send_message(ADMIN_ID, f"[SMALI TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
+    elif kind == "gki":
+        row = db.execute(
+            "SELECT user_id, chat_id, gki_branch, brand, amount, status FROM gki_finasu_orders WHERE order_id=?",
+            (oid,),
+        ).fetchone()
+        if not row or row[0] != uid or row[5] != "waiting_payment":
+            return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
+        _, chat_id, gki_branch, brand, amt, _ = row
+        if get_balance(uid) < amt:
+            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
+        add_balance(uid, -amt)
+        user_state.pop(uid, None)
+        ok, state = start_gki_finasu_order(oid)
+        if ok and state == "quota_hold":
+            bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+            bot.send_message(
+                chat_id,
+                f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order GKI FinaSU *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+                parse_mode="Markdown",
+            )
+        elif ok:
+            bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+            bot.send_message(
+                chat_id,
+                f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order GKI FinaSU Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
+                parse_mode="Markdown",
+            )
+            bot.send_message(ADMIN_ID, f"[BAYAR SALDO] GKI FinaSU Order #{oid} ({gki_branch} | {brand} | Rp{amt:,}) dari User {uid} mulai di-build.")
+        else:
+            add_balance(uid, amt)
+            bot.answer_callback_query(c.id, f"Gagal trigger server ({state}), saldo dikembalikan.")
+            bot.send_message(ADMIN_ID, f"[GKI FINASU TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
 
 
 @bot.message_handler(commands=["updatebot"])
@@ -1408,13 +1511,14 @@ def cmd_quota(msg):
     rem = max(0, m_lim - m_used) if m_lim > 0 else 9999
     hb = db.execute("SELECT COUNT(*) FROM orders_v3 WHERE status IN ('quota_hold','quota_wait')").fetchone()[0]
     hs = db.execute("SELECT COUNT(*) FROM smali_orders WHERE status IN ('quota_hold','quota_wait')").fetchone()[0]
+    hg = db.execute("SELECT COUNT(*) FROM gki_finasu_orders WHERE status IN ('quota_hold','quota_wait')").fetchone()[0]
     d_txt = f"`{d_used} / {d_lim} menit`" if d_lim > 0 else f"`{d_used} menit` _(limit harian nonaktif)_"
     bot.reply_to(
         msg,
         f"📊 *Kuota GitHub Actions (Free Tier Guard)*\n"
-        f"• Bulan `{month}`: `{m_used} / {m_lim} menit` _(sisa ~{rem}m ≈ {rem // EST_MIN_BUILD} Kernel / {rem // EST_MIN_SMALI} Smali)_\n"
+        f"• Bulan `{month}`: `{m_used} / {m_lim} menit` _(sisa ~{rem}m ≈ {rem // EST_MIN_BUILD} Kernel / {rem // EST_MIN_GKI} GKI / {rem // EST_MIN_SMALI} Smali)_\n"
         f"• Hari ini (`{day}`): {d_txt}\n"
-        f"• Order ditahan kuota: `{hb}` Kernel, `{hs}` Smali\n\n"
+        f"• Order ditahan kuota: `{hb}` Kernel, `{hg}` GKI FinaSU, `{hs}` Smali\n\n"
         "Ubah batas: `/setquota <bulanan> [harian]`\nContoh: `/setquota 1900 0` atau `/setquota 1900 60`",
         parse_mode="Markdown",
     )
@@ -1469,6 +1573,21 @@ def cb_quota_override(c):
         if ok:
             bot.send_message(chat_id, f"✅ Admin menyetujui penjadwalan! Order Smali Patcher *#{oid}* (API {api}) sekarang diproses (±1–2 menit).", parse_mode="Markdown")
             return bot.edit_message_text(f"✅ Order Smali #{oid} DIIZINKAN (override kuota) & PATCHING...", c.message.chat.id, c.message.message_id)
+        return bot.answer_callback_query(c.id, f"Gagal trigger ({state}).", show_alert=True)
+    elif kind == "gki":
+        row = db.execute("SELECT chat_id, gki_branch, brand, status FROM gki_finasu_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[3] not in ("quota_hold", "quota_wait"):
+            return bot.answer_callback_query(c.id, "Order sudah diproses.")
+        chat_id, gki_branch, brand, _ = row
+        if act == "wait":
+            db.execute("UPDATE gki_finasu_orders SET status='quota_wait' WHERE order_id=?", (oid,))
+            db.commit()
+            bot.send_message(chat_id, f"⏳ Order GKI FinaSU *#{oid}* dijadwalkan otomatis berjalan segera setelah kuota server reset.", parse_mode="Markdown")
+            return bot.edit_message_text(f"⏸️ Order GKI FinaSU #{oid} ditahan (auto-jalan setelah reset kuota).", c.message.chat.id, c.message.message_id)
+        ok, state = start_gki_finasu_order(oid, override_quota=True)
+        if ok:
+            bot.send_message(chat_id, f"✅ Admin menyetujui penjadwalan! Order GKI FinaSU Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build (±12–16 menit).", parse_mode="Markdown")
+            return bot.edit_message_text(f"✅ Order GKI FinaSU #{oid} DIIZINKAN (override kuota) & BUILDING...", c.message.chat.id, c.message.message_id)
         return bot.answer_callback_query(c.id, f"Gagal trigger ({state}).", show_alert=True)
 
 
@@ -1589,6 +1708,162 @@ def cmd_smali(msg):
 def cb_smali(c):
     user_state[c.from_user.id] = {"step": "wait_smali_jar"}
     ask_smali_upload(c.message.chat.id, c.message.message_id)
+
+
+def ask_gki_finasu_branch(chat_id: int, msg_id: int = None):
+    kb = InlineKeyboardMarkup()
+    for br, lbl in GKI_FINASU_BRANCHES:
+        kb.add(InlineKeyboardButton(f"🔥 {lbl}", callback_data=f"gkibr:{br}"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    text = (
+        "🔥 *FinaSU Built-in — Khusus Kernel GKI > 5.10*\n"
+        "_Compile kernel AOSP GKI resmi (`5.15` / `6.1` / `6.6`) dengan FinaSU Built-in (`CONFIG_KSU=y`) + output AnyKernel3 ZIP siap flash._\n\n"
+        "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.15`, `6.1`, atau `6.6`.\n"
+        f"• Harga: Brand *AuroraX* `Rp{PRICE_AURORA:,}` | *Custom Brand* `Rp{PRICE_CUSTOM_BRAND:,}`.\n\n"
+        "Pilih versi kernel GKI HP Anda (cek di *Tentang Ponsel → Versi Kernel* atau pakai `🔍 Cek boot.img`):"
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+def ask_gki_finasu_brand(chat_id: int, msg_id: int, gki_branch: str):
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"Pakai Brand AuroraX - Rp{PRICE_AURORA:,}", callback_data="gkibrand:aurora"))
+    kb.add(InlineKeyboardButton(f"Custom Brand (Nama Sendiri) - Rp{PRICE_CUSTOM_BRAND:,}", callback_data="gkibrand:custom"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:gkifinasu"))
+    bot.edit_message_text(
+        f"Target: *GKI FinaSU Built-in (`{gki_branch}`)*\n\nPilih opsi brand `uname` kernel:",
+        chat_id,
+        msg_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: str, base_amt: int, username: str = ""):
+    oid = f"GF{int(time.time()) % 100000}"
+    amt = with_unique_code(base_amt)
+    db.execute(
+        "INSERT INTO gki_finasu_orders VALUES (?,?,?,?,?,?,?)",
+        (oid, uid, chat_id, gki_branch, brand, amt, "waiting_payment"),
+    )
+    db.commit()
+    if is_free_tester(username):
+        user_state.pop(uid, None)
+        ok, state = start_gki_finasu_order(oid)
+        if ok and state == "quota_hold":
+            return bot.send_message(chat_id, f"⏳ Order GKI FinaSU *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
+        if ok:
+            return bot.send_message(
+                chat_id,
+                f"Mode Uji Coba (Gratis) aktif untuk `@{username}`!\nOrder GKI FinaSU Built-in *#{oid}* (`{gki_branch}` | `{brand}`) mulai di-build (±12–16 menit).",
+                parse_mode="Markdown",
+            )
+        return bot.send_message(chat_id, f"Gagal trigger GitHub Actions ({state}).")
+
+    user_state[uid] = {"step": "wait_gkifinasu_proof", "order_id": oid}
+    bal = get_balance(uid)
+    kb = InlineKeyboardMarkup()
+    if bal >= amt:
+        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:gki:{oid}"))
+    with open(QRIS_PATH, "rb") as q:
+        bot.send_photo(
+            chat_id,
+            q,
+            caption=(
+                f"Order GKI FinaSU Built-in *#{oid}*\n"
+                f"Kernel GKI: `{gki_branch}`\n"
+                f"Brand: *{brand}*\n"
+                f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
+                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*)."
+            ),
+            parse_mode="Markdown",
+            reply_markup=kb if bal >= amt else None,
+        )
+
+
+@bot.message_handler(commands=["finasu"])
+def cmd_finasu(msg):
+    user_state.pop(msg.from_user.id, None)
+    ask_gki_finasu_branch(msg.chat.id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:gkifinasu")
+def cb_gkifinasu(c):
+    user_state.pop(c.from_user.id, None)
+    ask_gki_finasu_branch(c.message.chat.id, c.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("gkibr:"))
+def cb_gkibr(c):
+    br = c.data.split(":", 1)[1]
+    if br not in {b[0] for b in GKI_FINASU_BRANCHES}:
+        return
+    user_state[c.from_user.id] = {"step": "gki_pick_brand", "gki_branch": br}
+    ask_gki_finasu_brand(c.message.chat.id, c.message.message_id, br)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("gkibrand:"))
+def cb_gkibrand_pick(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "gki_pick_brand":
+        return bot.answer_callback_query(c.id, "Sesi habis, pilih menu FinaSU Built-in lagi.")
+    choice = c.data.split(":")[1]
+    if choice == "aurora":
+        bot.answer_callback_query(c.id, "Membuat order...")
+        finalize_gki_finasu_order(uid, c.message.chat.id, st["gki_branch"], "AuroraX", PRICE_AURORA, c.from_user.username or "")
+    elif choice == "custom":
+        st["step"] = "wait_gkifinasu_custom_brand"
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"gkibr:{st['gki_branch']}"))
+        bot.edit_message_text(
+            "Ketik *nama brand* yang diinginkan (2-24 karakter: huruf, angka, `-`, `_`, `.`).\nContoh: `MyKernel` atau `VortexX`",
+            c.message.chat.id,
+            c.message.message_id,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("gkiadm:"))
+def gki_finasu_admin_action(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    _, act, oid = c.data.split(":")
+    row = db.execute(
+        "SELECT user_id, chat_id, gki_branch, brand, amount, status FROM gki_finasu_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row or row[5] != "waiting_verify":
+        return bot.answer_callback_query(c.id, "Order sudah diproses.")
+    uid, chat_id, gki_branch, brand, amt, _ = row
+    if act == "no":
+        db.execute("UPDATE gki_finasu_orders SET status='rejected' WHERE order_id=?", (oid,))
+        db.commit()
+        bot.send_message(chat_id, f"Order GKI FinaSU #{oid} ditolak admin.")
+        return bot.edit_message_caption(f"Order GKI FinaSU #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
+    reward_referrer(uid, amt)
+    ok, state = start_gki_finasu_order(oid)
+    if ok and state == "quota_hold":
+        bot.send_message(
+            chat_id,
+            f"✅ Pembayaran Order GKI FinaSU *#{oid}* diverifikasi! Order menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+            parse_mode="Markdown",
+        )
+        bot.edit_message_caption(f"Order GKI FinaSU #{oid} APPROVED (QUOTA HOLD).", c.message.chat.id, c.message.message_id)
+    elif ok:
+        bot.send_message(
+            chat_id,
+            f"✅ Pembayaran Order GKI FinaSU Built-in *#{oid}* diverifikasi! Build berjalan di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
+            parse_mode="Markdown",
+        )
+        bot.edit_message_caption(f"Order GKI FinaSU #{oid} APPROVED & BUILDING...", c.message.chat.id, c.message.message_id)
+    else:
+        bot.send_message(ADMIN_ID, f"Gagal trigger GKI FinaSU Order #{oid} ({state}).")
+        bot.answer_callback_query(c.id, f"Gagal trigger GitHub ({state}).", show_alert=True)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("smapi:"))
@@ -2135,6 +2410,11 @@ def handle_text(msg):
                 reply_markup=kb if bal >= amt else None,
             )
 
+    if step == "wait_gkifinasu_custom_brand":
+        if not SAFE_BRAND.match(txt):
+            return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
+        return finalize_gki_finasu_order(uid, msg.chat.id, st["gki_branch"], txt, PRICE_CUSTOM_BRAND, msg.from_user.username or "")
+
     if step == "wait_smali_jar":
         url = txt
         gm = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?.*id=)([A-Za-z0-9_-]{15,})", url)
@@ -2227,6 +2507,8 @@ def handle_text(msg):
             user_state[uid] = {"step": "scanned", "scanned_banner": res["banner"][:150]}
             if res["ver_tuple"] < (5, 10):
                 kb.add(InlineKeyboardButton("🚀 Lanjut Order Recompile (Pakai Info Ini)", callback_data="fromscan:order"))
+            elif res["ver_tuple"] > (5, 10):
+                kb.add(InlineKeyboardButton("🔥 Order FinaSU Built-in (GKI > 5.10)", callback_data="tool:gkifinasu"))
         kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
         return bot.edit_message_text(format_scan_report(res), wait_m.chat.id, wait_m.message_id, parse_mode="Markdown", reply_markup=kb)
 
@@ -2310,6 +2592,26 @@ def recv_proof(msg):
         )
         bot.send_photo(ADMIN_ID, msg.photo[-1].file_id, caption=f"Bukti Bayar Modul Brand #{oid}\nUser: {uid}\nBrand: {row[0]}\nTotal: Rp{row[1]:,}", reply_markup=kb)
         return bot.reply_to(msg, f"Bukti transfer Order Modul Brand #{oid} diterima. Menunggu verifikasi admin.")
+    if st.get("step") == "wait_gkifinasu_proof":
+        oid = st["order_id"]
+        user_state.pop(uid, None)
+        row = db.execute("SELECT gki_branch, brand, amount FROM gki_finasu_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row:
+            return
+        db.execute("UPDATE gki_finasu_orders SET status='waiting_verify' WHERE order_id=?", (oid,))
+        db.commit()
+        kb = InlineKeyboardMarkup()
+        kb.row(
+            InlineKeyboardButton("Approve & Build", callback_data=f"gkiadm:ok:{oid}"),
+            InlineKeyboardButton("Tolak", callback_data=f"gkiadm:no:{oid}"),
+        )
+        bot.send_photo(
+            ADMIN_ID,
+            msg.photo[-1].file_id,
+            caption=f"Bukti Bayar GKI FinaSU #{oid}\nUser: {uid}\nBranch: {row[0]}\nBrand: {row[1]}\nTotal: Rp{row[2]:,}",
+            reply_markup=kb,
+        )
+        return bot.reply_to(msg, f"Bukti transfer Order GKI FinaSU #{oid} diterima. Menunggu verifikasi admin.")
     if st.get("step") == "wait_smali_proof":
         oid = st["order_id"]
         user_state.pop(uid, None)
