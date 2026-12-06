@@ -1454,7 +1454,7 @@ def build_profile_view(user) -> tuple[str, InlineKeyboardMarkup]:
     kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
     text = (
         "👤 *Profil & Program Referral*\n\n"
-        f"• Akun: {uname} (`{uid}`)\n"
+        f"• Akun: `{uname}` (`{uid}`)\n"
         f"• Saldo Wallet Aktif: *Rp{bal:,}*\n"
         f"• Diundang oleh: {upline_txt}\n\n"
         f"🤝 *Statistik Referral (Komisi {REFERRAL_PCT}%):*\n"
