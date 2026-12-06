@@ -78,7 +78,7 @@ jobs:
           # Replace apply_kernelsu_rules lock/dup header
           rs = re.sub(
               r"void apply_kernelsu_rules\(\)\s*\{.*?db = &pol->policydb;.*?#endif\s*",
-              r"""void apply_kernelsu_rules()
+              lambda _: r"""void apply_kernelsu_rules()
           {
               struct policydb *db;
               u32 seqno;
