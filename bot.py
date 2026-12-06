@@ -37,6 +37,7 @@ PRICE_SAMSUNG_CUSTOM = 35000
 PRICE_EXTRACT = 5000
 PRICE_GKI_BRAND = 5000
 PRICE_SMALI = 15000
+PRICE_SMALI_DEODEX = 20000
 PRICE_PRIORITY = 10000
 REFERRAL_PCT = 10
 EST_MIN_BUILD = 15
@@ -1301,7 +1302,7 @@ def build_main_menu(page: int = 0):
         "_Kernel (< 5.10 & GKI > 5.10 FinaSU Built-in), Smali Patcher & Extract ROM_\n\n"
         "💰 *Daftar Harga:*\n"
         f"• Extract Partisi ROM `.zip`: `Rp{PRICE_EXTRACT:,}`\n"
-        f"• Smali Patcher (`services.jar`): `Rp{PRICE_SMALI:,}`\n"
+        f"• Smali Patcher: `Rp{PRICE_SMALI:,}` (Deodex) / `Rp{PRICE_SMALI_DEODEX:,}` (Auto-Deodex `.vdex`/`.zip`)\n"
         f"• Kernel / FinaSU Built-in (*AuroraX*): `Rp{PRICE_AURORA:,}`\n"
         f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
         f"• Kernel *Samsung* (incl. opsi Odin `.tar`): `Rp{PRICE_SAMSUNG_AURORA:,}` / Custom `Rp{PRICE_SAMSUNG_CUSTOM:,}`\n"
@@ -1933,11 +1934,14 @@ def ask_smali_upload(chat_id: int, msg_id: int = None):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = (
-        f"🧩 *Smali Patcher (`services.jar` + Auto-Deodex)* — `Rp{PRICE_SMALI:,}`\n"
+        f"🧩 *Smali Patcher (`services.jar` + Auto-Deodex)*\n"
         "_Support Android 10–17 | Output langsung Modul ZIP Magisk / KernelSU / APatch (±1–2 menit)._\n\n"
-        "📤 *Langkah 1:* Kirim salah satu file berikut langsung ke chat ini (atau kirim link Google Drive publik):\n"
-        "• `services.jar` (jika sudah deodex `>= 1 MB`), *ATAU*\n"
-        "• `services.vdex` (dari `/system/framework/oat/arm64/services.vdex` — *Auto-Deodex!*), *ATAU*\n"
+        "💰 *Tarif:*\n"
+        f"• Sudah Deodex (`services.jar`): `Rp{PRICE_SMALI:,}`\n"
+        f"• Belum Deodex / Auto-Deodex (`services.vdex` / `.zip`): `Rp{PRICE_SMALI_DEODEX:,}`\n\n"
+        "📤 *Langkah 1:* Kirim file langsung ke chat ini (atau kirim link Google Drive publik):\n"
+        "• `services.jar` (sudah deodex `>= 1 MB`), *ATAU*\n"
+        "• `services.vdex` (`/system/framework/oat/arm64/services.vdex`), *ATAU*\n"
         "• File `.zip` berisi `services.jar` + `services.vdex` (*direkomendasikan untuk ROM Stock!*)\n\n"
         "⚠️ *Syarat:* Ukuran wajib `>= 1 MB`. Bot cek ukuran *gratis* sebelum bayar."
     )
@@ -1969,15 +1973,18 @@ def ask_smali_api(chat_id: int, size_mb: float, msg_id: int = None):
 
 def ask_smali_patches(chat_id: int, msg_id: int, st: dict):
     selected = st.get("patches", list(SMALI_DEFAULT_PATCHES))
+    price = st.get("smali_price", PRICE_SMALI)
+    mode_lbl = "Auto-Deodex" if st.get("needs_deodex") else "Deodex"
     kb = InlineKeyboardMarkup()
     for pid, plabel in SMALI_PATCHES:
         mark = "✅" if pid in selected else "⬜"
         kb.add(InlineKeyboardButton(f"{mark} {plabel}", callback_data=f"smpatch:{pid}"))
-    kb.add(InlineKeyboardButton(f"🚀 Lanjut Bayar (Rp{PRICE_SMALI:,})", callback_data="smpay:go"))
+    kb.add(InlineKeyboardButton(f"🚀 Lanjut Bayar (Rp{price:,})", callback_data="smpay:go"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="smback:api"))
     chosen_txt = ", ".join(f"`{p}`" for p in selected) if selected else "_(belum ada yang dipilih)_"
     bot.edit_message_text(
         f"🧩 *Langkah 3: Pilih Patch Smali*\n"
+        f"• Mode: *{mode_lbl}* (`Rp{price:,}`)\n"
         f"• Android API: `{st['api']}`\n"
         f"• Dipilih ({len(selected)}): {chosen_txt}\n\n"
         "Tap tombol di bawah untuk mencentang/menghapus patch, lalu klik *Lanjut Bayar*:",
@@ -2215,7 +2222,7 @@ def cb_smali_pay(c):
     api = int(st["api"])
     jar_source = st["jar_source"]
     oid = f"SM{int(time.time()) % 100000}"
-    amt = with_unique_code(PRICE_SMALI)
+    amt = with_unique_code(st.get("smali_price", PRICE_SMALI))
     db.execute(
         "INSERT INTO smali_orders VALUES (?,?,?,?,?,?,?,?)",
         (oid, uid, c.message.chat.id, jar_source, api, patches_csv, amt, "waiting_payment"),
@@ -2402,11 +2409,15 @@ def handle_document(msg):
                 "_Tidak ada biaya yang dipotong._",
                 parse_mode="Markdown",
             )
+        needs_deodex = fname.endswith((".vdex", ".zip"))
+        smali_price = PRICE_SMALI_DEODEX if needs_deodex else PRICE_SMALI
         if fsize <= 19 * 1024 * 1024:
             user_state[uid] = {
                 "step": "smali_pick_api",
                 "jar_source": f"tg_file_id:{doc.file_id}",
                 "size_mb": fsize / 1024 / 1024,
+                "needs_deodex": needs_deodex,
+                "smali_price": smali_price,
             }
             return ask_smali_api(msg.chat.id, fsize / 1024 / 1024)
         wait_m = bot.reply_to(msg, "File > 19 MB terdeteksi, menyiapkan transfer internal Telegram ke GitHub Actions...")
@@ -2423,6 +2434,8 @@ def handle_document(msg):
             "step": "smali_pick_api",
             "jar_source": jar_src,
             "size_mb": fsize / 1024 / 1024,
+            "needs_deodex": needs_deodex,
+            "smali_price": smali_price,
         }
         return ask_smali_api(wait_m.chat.id, fsize / 1024 / 1024, wait_m.message_id)
 
@@ -2744,7 +2757,15 @@ def handle_text(msg):
                 size_mb = cl / 1024 / 1024
         except Exception:
             pass
-        user_state[uid] = {"step": "smali_pick_api", "jar_source": url, "size_mb": size_mb}
+        needs_deodex = ".vdex" in url.lower() or ".zip" in url.lower()
+        smali_price = PRICE_SMALI_DEODEX if needs_deodex else PRICE_SMALI
+        user_state[uid] = {
+            "step": "smali_pick_api",
+            "jar_source": url,
+            "size_mb": size_mb,
+            "needs_deodex": needs_deodex,
+            "smali_price": smali_price,
+        }
         return ask_smali_api(msg.chat.id, size_mb)
 
     if step == "wait_extract_url":
