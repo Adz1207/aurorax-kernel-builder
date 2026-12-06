@@ -1485,7 +1485,7 @@ def build_fsub_prompt() -> tuple[str, InlineKeyboardMarkup]:
     kb.add(InlineKeyboardButton("✅ Saya Sudah Bergabung (Cek Ulang)", callback_data="fsub:recheck"))
     text = (
         "🔒 *Akses Terkunci — Wajib Bergabung Terlebih Dahulu*\n\n"
-        f"Sebelum menggunakan layanan *AuroraX Kernel Builder*, silakan bergabung ke channel/grup resmi kami ({target}) terlebih dahulu.\n\n"
+        f"Sebelum menggunakan layanan *AuroraX Kernel Builder*, silakan bergabung ke channel/grup resmi kami (`{target}`) terlebih dahulu.\n\n"
         "Setelah bergabung, klik tombol *✅ Saya Sudah Bergabung* di bawah!"
     )
     return text, kb
