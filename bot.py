@@ -96,7 +96,13 @@ DEFAULT_CATALOG = [
     ("ginkgo", "Redmi Note 8 ( ginkgo )", "FlopKernel-Series/flop_trinket-mi_kernel", "floppy-unity", "ginkgo-stock_defconfig", "Image.gz"),
     ("joyeuse", "Redmi Note 9 Pro ( joyeuse )", "clarencelol/kernel_xiaomi_sm6250", "kinesis-v29", "vendor/atoll-perf_defconfig", "Image.gz"),
     ("moonstone", "POCO X5 5G ( moonstone )", "mayuresh2543/kernel_xiaomi_stone", "17", "stone_defconfig", "Image"),
+    ("mojito", "Redmi Note 10 ( mojito )", "xiaomi-sdm678/android_kernel_xiaomi_mojito", "15", "mojito_defconfig", "Image.gz-dtb"),
+    ("begonia", "Redmi Note 8 Pro ( begonia )", "xiaomi-begonia-dev/android_kernel_xiaomi_mt6785", "fifteen", "begonia_user_defconfig", "Image.gz-dtb"),
+    ("rosemary", "Redmi Note 10S ( rosemary )", "silont-project/kernel_xiaomi_rosemary", "saponaria-r3", "rosemary_defconfig", "Image.gz-dtb"),
+    ("veux", "POCO X4 Pro / RN11 Pro 5G ( veux )", "dereference23/kernel_xiaomi_sm6375", "main", "veux_defconfig", "Image"),
     ("a045f", "Samsung Galaxy A04 ( a045f )", "A04-Trees-and-ROMs/android_kernel_samsung_a04", "lineage-22.2", "a04_defconfig", "Image.gz"),
+    ("x00td", "ASUS ZenFone Max Pro M1 ( X00TD )", "LineageOS/android_kernel_asus_sdm660", "lineage-24.0", "vendor/sdm660-perf_defconfig", "Image.gz-dtb"),
+    ("rmx2001", "Realme 6 ( RMX2001 )", "realme-mt6785-devs/android_kernel_realme_mt6785", "lineage-24.0", "k85v1_64_k419_defconfig", "Image.gz"),
 ]
 
 db = sqlite3.connect("orders.db", check_same_thread=False)
@@ -1349,8 +1355,8 @@ def build_brand_menu(brand_key: str, page: int = 0):
 
 def ask_mode(chat_id: int, label: str, msg_id: int = None):
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton("FolkPatch / APatch (KALLSYMS_ALL)", callback_data="pickmode:folkpatch"))
-    kb.add(InlineKeyboardButton("KernelSU-Next Legacy (4.19)", callback_data="pickmode:ksun"))
+    kb.add(InlineKeyboardButton("FolkPatch / APatch / Aster (KALLSYMS_ALL)", callback_data="pickmode:folkpatch"))
+    kb.add(InlineKeyboardButton("KernelSU-Next Legacy (KSUN 4.14–5.4)", callback_data="pickmode:ksun"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = f"Target: *{label}*\nPilih mode build:"
     if msg_id:

@@ -144,6 +144,10 @@ jobs:
           export PATH="$HOME/clang/bin:$PATH"
           if [ "${{ github.event.inputs.defconfig }}" = "vendor/holi-qgki_defconfig" ] && [ -f arch/arm64/configs/vendor/ext_config/moto-holi-fogos.config ]; then
             make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/holi-qgki_defconfig vendor/ext_config/moto-holi-fogos.config
+          elif [ "${{ github.event.inputs.defconfig }}" = "vendor/sdm660-perf_defconfig" ] && [ -f arch/arm64/configs/vendor/X00TD.config ]; then
+            make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/sdm660-perf_defconfig vendor/X00TD.config
+          elif [ "${{ github.event.inputs.defconfig }}" = "k85v1_64_k419_defconfig" ] && [ -f arch/arm64/configs/vendor/RM6785.config ]; then
+            make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 k85v1_64_k419_defconfig vendor/RM6785.config
           else
             make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 "${{ github.event.inputs.defconfig }}"
           fi
