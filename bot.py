@@ -1455,6 +1455,97 @@ def register_bot_commands():
         pass
 
 
+def get_fsub_config() -> tuple[str, str]:
+    target = get_setting("fsub_chat", "").strip()
+    url = get_setting("fsub_url", "").strip()
+    if target and not url and target.startswith("@"):
+        url = f"https://t.me/{target.lstrip('@')}"
+    return target, url
+
+
+def is_user_subscribed(user_id: int) -> bool:
+    if user_id == ADMIN_ID:
+        return True
+    target, _ = get_fsub_config()
+    if not target:
+        return True
+    try:
+        chat_ref = int(target) if re.match(r"^-?\d+$", target) else target
+        m = bot.get_chat_member(chat_ref, user_id)
+        return m.status in ("member", "administrator", "creator")
+    except Exception:
+        return True
+
+
+def build_fsub_prompt() -> tuple[str, InlineKeyboardMarkup]:
+    target, url = get_fsub_config()
+    kb = InlineKeyboardMarkup()
+    if url:
+        kb.add(InlineKeyboardButton("📢 Gabung Channel / Grup Resmi", url=url))
+    kb.add(InlineKeyboardButton("✅ Saya Sudah Bergabung (Cek Ulang)", callback_data="fsub:recheck"))
+    text = (
+        "🔒 *Akses Terkunci — Wajib Bergabung Terlebih Dahulu*\n\n"
+        f"Sebelum menggunakan layanan *AuroraX Kernel Builder*, silakan bergabung ke channel/grup resmi kami ({target}) terlebih dahulu.\n\n"
+        "Setelah bergabung, klik tombol *✅ Saya Sudah Bergabung* di bawah!"
+    )
+    return text, kb
+
+
+@bot.message_handler(commands=["setfsub"])
+def cmd_setfsub(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    parts = msg.text.split()
+    if len(parts) not in (2, 3):
+        return bot.reply_to(
+            msg,
+            "Format:\n• Channel/Grup Publik: `/setfsub @username_grup`\n• Grup/Channel dengan link custom: `/setfsub -1001234567890 https://t.me/link`\n\n"
+            "⚠️ Pastikan bot sudah dimasukkan sebagai *Admin* di channel/grup tersebut!",
+            parse_mode="Markdown",
+        )
+    target = parts[1].strip()
+    url = parts[2].strip() if len(parts) == 3 else (f"https://t.me/{target.lstrip('@')}" if target.startswith("@") else "")
+    if not url:
+        return bot.reply_to(msg, "Untuk ID angka (`-100...`), wajib sertakan link join di parameter kedua.", parse_mode="Markdown")
+    set_setting("fsub_chat", target)
+    set_setting("fsub_url", url)
+    bot.reply_to(
+        msg,
+        f"✅ *ForceSub AKTIF!*\n• Target: `{target}`\n• Link: {url}\n\n"
+        "Semua user wajib join sebelum memakai bot. Matikan kapan saja dengan `/delfsub`.",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(commands=["delfsub"])
+def cmd_delfsub(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    set_setting("fsub_chat", "")
+    set_setting("fsub_url", "")
+    bot.reply_to(msg, "✅ ForceSub *DINONAKTIFKAN*. Semua user bisa langsung memakai bot.", parse_mode="Markdown")
+
+
+@bot.message_handler(commands=["checkfsub"])
+def cmd_checkfsub(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    target, url = get_fsub_config()
+    if not target:
+        return bot.reply_to(msg, "Status ForceSub: *NONAKTIF*.\nAktifkan dengan `/setfsub @username`.", parse_mode="Markdown")
+    bot.reply_to(msg, f"Status ForceSub: *AKTIF*\n• Target: `{target}`\n• Link: {url}", parse_mode="Markdown")
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "fsub:recheck")
+def cb_fsub_recheck(c):
+    uid = c.from_user.id
+    if not is_user_subscribed(uid):
+        return bot.answer_callback_query(c.id, "❌ Kamu belum bergabung! Klik tombol Gabung dulu lalu coba lagi.", show_alert=True)
+    bot.answer_callback_query(c.id, "✅ Terima kasih sudah bergabung!")
+    text, kb = build_main_menu(0)
+    bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+
+
 @bot.message_handler(commands=["start", "kernel", "menu"])
 def menu(msg):
     uid = msg.from_user.id
@@ -1467,6 +1558,9 @@ def menu(msg):
         except ValueError:
             ref_id = 0
     ensure_wallet(uid, ref_id)
+    if msg.chat.type == "private" and not is_user_subscribed(uid):
+        ftext, fkb = build_fsub_prompt()
+        return bot.send_message(msg.chat.id, ftext, parse_mode="Markdown", reply_markup=fkb)
     if msg.chat.type == "private":
         bot.send_message(msg.chat.id, "Selamat datang di *AuroraX Kernel Builder*! Gunakan tombol cepat di bawah kapan saja.", parse_mode="Markdown", reply_markup=persistent_bottom_kb())
     text, kb = build_main_menu(0)
@@ -2505,6 +2599,9 @@ def cb_fromscan_order(c):
 @bot.message_handler(content_types=["document"])
 def handle_document(msg):
     uid = msg.from_user.id
+    if msg.chat.type == "private" and not is_user_subscribed(uid):
+        ftext, fkb = build_fsub_prompt()
+        return bot.send_message(msg.chat.id, ftext, parse_mode="Markdown", reply_markup=fkb)
     st = user_state.get(uid)
     doc = msg.document
     fname = (doc.file_name or "").lower()
@@ -2803,6 +2900,9 @@ def handle_text(msg):
         return
     uid = msg.from_user.id
     txt = msg.text.strip()
+    if msg.chat.type == "private" and not is_user_subscribed(uid):
+        ftext, fkb = build_fsub_prompt()
+        return bot.send_message(msg.chat.id, ftext, parse_mode="Markdown", reply_markup=fkb)
     if msg.chat.type == "private":
         if txt in ("⚡ Buka Menu Utama", "Buka Menu", "Menu", "menu"):
             user_state.pop(uid, None)
