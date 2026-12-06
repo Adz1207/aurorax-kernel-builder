@@ -153,7 +153,7 @@ jobs:
           echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
 
           if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            CAP=$(printf '✅ Order GKI FinaSU Built-in #%s SELESAI!\nBranch: %s | Brand: %s\n\nCara pasang: Flash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher.\n⚠️ Selalu backup boot.img asli sebelum flash.' \
+            CAP=$(printf '✅ Order GKI FinaSU Built-in #%s SELESAI!\nBranch: %s | Brand: %s\n\nCara pasang: Flash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher.\n⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Risiko kesalahan flash ditanggung pengguna.' \
               "$ORDER_ID" "$GKI_BRANCH" "$BRAND")
             curl -fsS -F "chat_id=${CHAT_ID}" \
               -F "document=@${OUTZIP}" \

@@ -1313,6 +1313,7 @@ def build_main_menu(page: int = 0):
         f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
         f"• Kernel *Samsung* (incl. opsi Odin `.tar`): `Rp{PRICE_SAMSUNG_AURORA:,}` / Custom `Rp{PRICE_SAMSUNG_CUSTOM:,}`\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
+        "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile.\n\n"
         "📱 *Pilih Merk HP (Kernel < 5.10)* atau pilih layanan di bawah:"
     )
     return text, kb
@@ -2080,7 +2081,8 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
                 f"Kernel GKI: `{gki_branch}`\n"
                 f"Brand: *{brand}*\n"
                 f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
-                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*)."
+                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*).\n"
+                "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile."
             ),
             parse_mode="Markdown",
             reply_markup=kb if bal >= amt else None,

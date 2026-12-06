@@ -231,7 +231,7 @@ jobs:
           if [ -n "${{ github.event.inputs.chat_id }}" ] && [ -n "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
             curl -s -F "chat_id=${{ github.event.inputs.chat_id }}" \
               -F "document=@$OUTZIP" \
-              -F "caption=Order #${{ github.event.inputs.order_id }} SELESAI! (${{ github.event.inputs.brand }} / ${{ github.event.inputs.mode }}). Selalu backup boot.img asli sebelum flash." \
+              -F "caption=Order #${{ github.event.inputs.order_id }} SELESAI! (${{ github.event.inputs.brand }} / ${{ github.event.inputs.mode }}). ⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Risiko kesalahan flash ditanggung pengguna." \
               "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendDocument"
             if [ -n "${{ secrets.ADMIN_CHAT_ID }}" ] && [ "${{ github.event.inputs.chat_id }}" != "${{ secrets.ADMIN_CHAT_ID }}" ]; then
               MSG=$(printf '✅ Build SUKSES & ZIP terkirim ke pemesan!\nOrder: #%s\nRepo: %s (%s)\nMode: %s | Brand: %s\nFile: %s\nChat ID Pemesan: %s' \
