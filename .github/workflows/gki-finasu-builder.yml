@@ -1,4 +1,4 @@
-name: AuroraX GKI FinaSU Built-in Builder (> 5.10)
+name: AuroraX GKI FinaSU Built-in Builder (5.10-6.12)
 
 on:
   workflow_dispatch:
@@ -9,9 +9,13 @@ on:
         default: "android14-6.1-lts"
         type: choice
         options:
+          - android12-5.10-lts
+          - android13-5.10-lts
           - android13-5.15-lts
+          - android14-5.15-lts
           - android14-6.1-lts
           - android15-6.6-lts
+          - android16-6.12-lts
       brand:
         description: "Custom uname brand"
         required: true

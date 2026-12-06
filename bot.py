@@ -45,9 +45,13 @@ EST_MIN_GKI = 18
 DEFAULT_MONTHLY_LIMIT_MIN = 1900
 DEFAULT_DAILY_LIMIT_MIN = 0
 GKI_FINASU_BRANCHES = [
+    ("android12-5.10-lts", "Android 12 — Kernel 5.10 GKI"),
+    ("android13-5.10-lts", "Android 13 — Kernel 5.10 GKI"),
     ("android13-5.15-lts", "Android 13 — Kernel 5.15 GKI"),
+    ("android14-5.15-lts", "Android 14 — Kernel 5.15 GKI"),
     ("android14-6.1-lts", "Android 14 — Kernel 6.1 GKI"),
     ("android15-6.6-lts", "Android 15 — Kernel 6.6 GKI"),
+    ("android16-6.12-lts", "Android 16 — Kernel 6.12 GKI"),
 ]
 ALLOWED_PARTS = ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img")
 SMALI_PATCHES = [
@@ -1283,7 +1287,7 @@ def build_main_menu(page: int = 0):
         kb.row(*btns[i : i + 2])
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
-    kb.add(InlineKeyboardButton(f"🔥 FinaSU Built-in (GKI > 5.10) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
+    kb.add(InlineKeyboardButton(f"🔥 FinaSU Built-in (GKI 5.10–6.12) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - Rp{PRICE_SMALI:,}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
     kb.row(
@@ -1993,11 +1997,11 @@ def ask_gki_finasu_branch(chat_id: int, msg_id: int = None):
         kb.add(InlineKeyboardButton(f"🔥 {lbl}", callback_data=f"gkibr:{br}"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = (
-        "🔥 *FinaSU Built-in — Khusus Kernel GKI > 5.10*\n"
-        "_Compile kernel AOSP GKI resmi (5.15 / 6.1 / 6.6) dengan FinaSU Built-in + output AnyKernel3 ZIP siap flash._\n\n"
-        "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.15`, `6.1`, atau `6.6`.\n"
+        "🔥 *FinaSU Built-in — Khusus Kernel GKI 5.10–6.12*\n"
+        "_Compile kernel AOSP GKI resmi (5.10 / 5.15 / 6.1 / 6.6 / 6.12) dengan FinaSU Built-in + output AnyKernel3 ZIP siap flash._\n\n"
+        "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.10`, `5.15`, `6.1`, `6.6`, atau `6.12`.\n"
         f"• Harga: Brand *AuroraX* `Rp{PRICE_AURORA:,}` | *Custom Brand* `Rp{PRICE_CUSTOM_BRAND:,}`.\n\n"
-        "Pilih versi kernel GKI HP Anda (cek di *Tentang Ponsel → Versi Kernel* atau pakai `🔍 Cek boot.img`):"
+        "Pilih versi Android & kernel GKI HP Anda (cek di *Tentang Ponsel → Versi Kernel* atau pakai `🔍 Cek boot.img`):"
     )
     if msg_id:
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
@@ -2437,8 +2441,8 @@ def handle_document(msg):
         }
         if res["ver_tuple"] < (5, 10):
             kb.add(InlineKeyboardButton("🚀 Lanjut Order Recompile (Pakai Info Ini)", callback_data="fromscan:order"))
-        elif res["ver_tuple"] > (5, 10):
-            kb.add(InlineKeyboardButton("🔥 Order FinaSU Built-in (GKI > 5.10)", callback_data="tool:gkifinasu"))
+        elif res["ver_tuple"] >= (5, 10):
+            kb.add(InlineKeyboardButton("🔥 Order FinaSU Built-in (GKI 5.10–6.12)", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.edit_message_text(format_scan_report(res), wait_m.chat.id, wait_m.message_id, parse_mode="Markdown", reply_markup=kb)
 
