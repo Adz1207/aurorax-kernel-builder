@@ -27,6 +27,11 @@ on:
         required: true
         default: "SMMANUAL"
         type: string
+      testi_chat_id:
+        description: "Public ForceSub/Testimoni channel chat_id or @username (optional)"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   patch:
@@ -259,6 +264,7 @@ jobs:
           ORDER_ID: ${{ github.event.inputs.order_id }}
           API: ${{ github.event.inputs.api }}
           PATCHES: ${{ github.event.inputs.patches }}
+          TESTI_CHAT: ${{ github.event.inputs.testi_chat_id }}
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
@@ -279,6 +285,14 @@ jobs:
             fi
           fi
 
+          if [ -n "$TESTI_CHAT" ] && [ -n "$BOT_TOKEN" ]; then
+            TMSG=$(printf '✅ ORDER SELESAI & TERKIRIM!\n\n• Order: #%s\n• Layanan: Smali Patcher (API %s | %s)\n• Patch: %s\n• Status: Sukses 100%% & terkirim otomatis ke pemesan ⚡' \
+              "$ORDER_ID" "$API" "$DEODEX_MODE" "$PATCHES")
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${TESTI_CHAT}" \
+              --data-urlencode "text=$TMSG" >/dev/null
+          fi
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -293,6 +307,7 @@ jobs:
           ORDER_ID: ${{ github.event.inputs.order_id }}
           API: ${{ github.event.inputs.api }}
           PATCHES: ${{ github.event.inputs.patches }}
+          TESTI_CHAT: ${{ github.event.inputs.testi_chat_id }}
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |

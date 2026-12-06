@@ -41,6 +41,11 @@ on:
         required: false
         default: ""
         type: string
+      testi_chat_id:
+        description: "Public ForceSub/Testimoni channel chat_id or @username (optional)"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   build:
@@ -117,6 +122,7 @@ jobs:
           ORDER_ID: ${{ github.event.inputs.order_id }}
           ARCH_CHAT: ${{ github.event.inputs.archive_chat_id }}
           ARCH_TOPIC: ${{ github.event.inputs.archive_topic_id }}
+          TESTI_CHAT: ${{ github.event.inputs.testi_chat_id }}
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
@@ -191,6 +197,14 @@ jobs:
             fi
           fi
 
+          if [ -n "$TESTI_CHAT" ] && [ -n "$BOT_TOKEN" ]; then
+            TMSG=$(printf '✅ ORDER SELESAI & TERKIRIM!\n\n• Order: #%s\n• Layanan: GKI FinaSU Built-in (%s | %s)\n• File: %s\n• Status: Sukses 100%% & terkirim otomatis ke pemesan ⚡' \
+              "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$OUTZIP")
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${TESTI_CHAT}" \
+              --data-urlencode "text=$TMSG" >/dev/null
+          fi
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -207,6 +221,7 @@ jobs:
           ORDER_ID: ${{ github.event.inputs.order_id }}
           ARCH_CHAT: ${{ github.event.inputs.archive_chat_id }}
           ARCH_TOPIC: ${{ github.event.inputs.archive_topic_id }}
+          TESTI_CHAT: ${{ github.event.inputs.testi_chat_id }}
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
