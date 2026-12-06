@@ -311,10 +311,85 @@ def inspect_boot_bytes(raw: bytes) -> dict:
 
     return {
         "ok": True,
+        "source": "boot",
         "hdr_ver": hdr_ver,
         "comp": comp,
         "k_mb": k_sz / 1024 / 1024,
         "r_sz": r_sz,
+        "banner": banner,
+        "ver_tuple": ver_tuple,
+        "cfg": cfg_status,
+    }
+
+
+def inspect_anykernel_zip_bytes(raw: bytes) -> dict:
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw))
+    except Exception:
+        return {"ok": False, "error": "Bukan file ZIP AnyKernel3 yang valid."}
+    names = z.namelist()
+    ak3_str = ""
+    ak3_code = ""
+    if "anykernel.sh" in names:
+        sh = z.read("anykernel.sh").decode("utf-8", errors="ignore")
+        ms = re.search(r"kernel\.string=(.+)", sh)
+        if ms:
+            ak3_str = ms.group(1).strip().strip("'\"")[:80]
+        mc = re.search(r"device\.name1=([A-Za-z0-9_-]+)", sh)
+        if mc:
+            ak3_code = mc.group(1).strip().lower()
+    kname = None
+    for cand in ("Image.gz-dtb", "Image.gz", "Image", "Image.lz4-dtb", "Image.lz4", "zImage"):
+        if cand in names:
+            kname = cand
+            break
+    if not kname:
+        return {"ok": False, "error": "File kernel (Image / Image.gz) tidak ditemukan di dalam ZIP AnyKernel3."}
+    k = z.read(kname)
+    try:
+        if k[:2] == b"\x1f\x8b":
+            img = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(k)
+            comp = "gzip"
+        elif k[:4] == b"\x02\x21\x4c\x18":
+            img = decompress_lz4_legacy(k)
+            comp = "lz4_legacy"
+        else:
+            img = k
+            comp = "raw/other"
+    except Exception as e:
+        return {"ok": False, "error": f"Gagal dekompresi {kname}: {e}"}
+
+    banner = "Tidak terdeteksi"
+    for m in re.finditer(rb"Linux version ([^\x00\n]{5,220})", img):
+        s = m.group(1).decode("utf-8", errors="replace")
+        if "%s" not in s:
+            banner = s
+            break
+    vm = re.match(r"(\d+)\.(\d+)\.(\d+)", banner)
+    ver_tuple = (int(vm.group(1)), int(vm.group(2))) if vm else (0, 0)
+
+    cfg_status = {}
+    pos = img.find(b"IKCFG_ST")
+    if pos != -1:
+        end = img.find(b"IKCFG_ED", pos)
+        if end != -1:
+            try:
+                cfg_txt = gzip.decompress(img[pos + 8 : end]).decode("utf-8", errors="ignore")
+                for key in ("CONFIG_KALLSYMS", "CONFIG_KALLSYMS_ALL", "CONFIG_OVERLAY_FS", "CONFIG_KPROBES", "CONFIG_KSU"):
+                    if f"{key}=y" in cfg_txt:
+                        cfg_status[key] = "y"
+                    elif f"# {key} is not set" in cfg_txt:
+                        cfg_status[key] = "n"
+            except Exception:
+                pass
+    return {
+        "ok": True,
+        "source": "anykernel",
+        "ak3_file": kname,
+        "ak3_string": ak3_str,
+        "ak3_codename": ak3_code,
+        "comp": comp,
+        "k_mb": len(k) / 1024 / 1024,
         "banner": banner,
         "ver_tuple": ver_tuple,
         "cfg": cfg_status,
@@ -339,20 +414,40 @@ def is_safe_public_url(url: str) -> bool:
 
 def format_scan_report(res: dict) -> str:
     if not res["ok"]:
-        return f"Gagal membaca `boot.img`: {res['error']}"
+        return f"Gagal membaca file kernel: {res['error']}"
     vt = res["ver_tuple"]
     cfg = res["cfg"]
     is_gki = vt >= (5, 10)
     k_all = cfg.get("CONFIG_KALLSYMS_ALL", "tidak terbaca")
     ovl = cfg.get("CONFIG_OVERLAY_FS", "tidak terbaca")
     kpr = cfg.get("CONFIG_KPROBES", "tidak terbaca")
+    ksu = cfg.get("CONFIG_KSU", "-")
 
     if is_gki:
-        rec = "Kernel ini *GKI 5.10+* — tidak perlu recompile! Bisa langsung pakai *FinaSU / KSUN LKM*."
+        rec = "Kernel ini *GKI 5.10+* — bisa langsung pakai *FinaSU Built-in (GKI > 5.10)* atau LKM!"
     elif k_all == "y" and ovl == "y":
         rec = "Kernel ini *SUDAH support FolkPatch* tanpa recompile! Anda tetap bisa order jika ingin *KernelSU-Next Legacy* atau *Custom Brand*."
     else:
         rec = "Kernel ini *perlu recompile* (`CONFIG_KALLSYMS_ALL` belum aktif / non-GKI < 5.10). Klik tombol di bawah untuk langsung order!"
+
+    if res.get("source") == "anykernel":
+        extra = ""
+        if res.get("ak3_string"):
+            extra += f"- AnyKernel: `{res['ak3_string']}`\n"
+        if res.get("ak3_codename"):
+            extra += f"- Codename terdeteksi: `{res['ak3_codename']}`\n"
+        ksu_line = f"- `CONFIG_KSU`: `{ksu}`\n" if ksu != "-" else ""
+        return (
+            "*Hasil Scan AnyKernel3 `.zip`*\n"
+            f"{extra}"
+            f"- Kernel: `{res['banner'][:120]}`\n"
+            f"- File: `{res['ak3_file']}` | Kompresi: `{res['comp']}` | Ukuran: `{res['k_mb']:.1f} MB`\n"
+            f"- `CONFIG_KALLSYMS_ALL`: `{k_all}`\n"
+            f"- `CONFIG_OVERLAY_FS`: `{ovl}`\n"
+            f"- `CONFIG_KPROBES`: `{kpr}`\n"
+            f"{ksu_line}\n"
+            f"*Rekomendasi:*\n{rec}"
+        )
 
     return (
         "*Hasil Scan `boot.img`*\n"
@@ -362,7 +457,7 @@ def format_scan_report(res: dict) -> str:
         f"- `CONFIG_OVERLAY_FS`: `{ovl}`\n"
         f"- `CONFIG_KPROBES`: `{kpr}`\n\n"
         f"*Rekomendasi:*\n{rec}"
-    )  # order_id -> list of (repo, branch, defconfig, image)
+    )
 
 
 def detect_defconfig(repo: str, branch: str, codename: str) -> str:
@@ -2237,7 +2332,7 @@ def cmd_cekboot(msg):
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.reply_to(
         msg,
-        "Kirim file *`boot.img`* langsung ke chat ini (mendukung hingga 2 GB, termasuk dump 64–128 MB) atau kirim link download.",
+        "Kirim file *`boot.img`* (hingga 2 GB) atau file *AnyKernel3 `.zip`* langsung ke chat ini, atau kirim link download.",
         parse_mode="Markdown",
         reply_markup=kb,
     )
@@ -2249,7 +2344,7 @@ def cb_cekboot(c):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.edit_message_text(
-        "Kirim file *`boot.img`* langsung ke chat ini (mendukung hingga 2 GB, termasuk dump 64–128 MB) atau kirim link download.",
+        "Kirim file *`boot.img`* (hingga 2 GB) atau file *AnyKernel3 `.zip`* langsung ke chat ini, atau kirim link download.",
         c.message.chat.id,
         c.message.message_id,
         parse_mode="Markdown",
@@ -2317,23 +2412,33 @@ def handle_document(msg):
         }
         return ask_smali_api(wait_m.chat.id, fsize / 1024 / 1024, wait_m.message_id)
 
-    if not (st and st.get("step") == "wait_boot_scan") and not fname.endswith((".img", ".win")):
+    if not (st and st.get("step") == "wait_boot_scan") and not fname.endswith((".img", ".win", ".zip")):
         return
-    wait_m = bot.reply_to(msg, "Memeriksa `boot.img`...", parse_mode="Markdown")
+    is_zip = fname.endswith(".zip")
+    if is_zip and doc.file_size and doc.file_size > 65 * 1024 * 1024:
+        return bot.reply_to(msg, "File `.zip` terlalu besar untuk AnyKernel3 (> 65 MB). Jika ini file ROM penuh, gunakan menu *📦 Extract Partisi ROM*.", parse_mode="Markdown")
+    wait_m = bot.reply_to(msg, "Memeriksa `AnyKernel3 .zip`..." if is_zip else "Memeriksa `boot.img`...", parse_mode="Markdown")
     try:
         if doc.file_size and doc.file_size > 19 * 1024 * 1024:
-            raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=25165824)
+            max_b = 65 * 1024 * 1024 if is_zip else 25165824
+            raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=max_b)
         else:
             fi = bot.get_file(doc.file_id)
             raw = bot.download_file(fi.file_path)
-        res = inspect_boot_bytes(raw)
+        res = inspect_anykernel_zip_bytes(raw) if is_zip else inspect_boot_bytes(raw)
     except Exception as e:
         res = {"ok": False, "error": str(e)}
     kb = InlineKeyboardMarkup()
     if res["ok"]:
-        user_state[uid] = {"step": "scanned", "scanned_banner": res["banner"][:150]}
+        user_state[uid] = {
+            "step": "scanned",
+            "scanned_banner": res["banner"][:150],
+            "scanned_codename": res.get("ak3_codename", ""),
+        }
         if res["ver_tuple"] < (5, 10):
             kb.add(InlineKeyboardButton("🚀 Lanjut Order Recompile (Pakai Info Ini)", callback_data="fromscan:order"))
+        elif res["ver_tuple"] > (5, 10):
+            kb.add(InlineKeyboardButton("🔥 Order FinaSU Built-in (GKI > 5.10)", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.edit_message_text(format_scan_report(res), wait_m.chat.id, wait_m.message_id, parse_mode="Markdown", reply_markup=kb)
 
