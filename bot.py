@@ -1673,6 +1673,32 @@ def cmd_listarchive(msg):
     )
 
 
+@bot.message_handler(commands=["pusharchive"])
+def cmd_pusharchive(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    arch_chat, arch_topic = get_archive_target("other")
+    if not arch_chat:
+        return bot.reply_to(msg, "Grup arsip belum diset. Ketik `/setarchive other` di dalam Topic grup arsip dulu.", parse_mode="Markdown")
+    rep = msg.reply_to_message
+    if not rep or not rep.document:
+        return bot.reply_to(
+            msg,
+            "Caranya: *Reply* pesan file `.zip` kernel lama yang ada di chat bot ini dengan perintah:\n`/pusharchive [catatan opsional]`",
+            parse_mode="Markdown",
+        )
+    extra = msg.text.partition(" ")[2].strip()
+    cap = extra or rep.caption or f"📦 ARSIP KERNEL\nFile: {rep.document.file_name}"
+    kwargs = {"caption": cap}
+    if arch_topic and arch_topic != "0":
+        kwargs["message_thread_id"] = int(arch_topic)
+    try:
+        bot.send_document(int(arch_chat), rep.document.file_id, **kwargs)
+        bot.reply_to(msg, f"✅ `{rep.document.file_name}` berhasil dikirim ke Topic Arsip!", parse_mode="Markdown")
+    except Exception as e:
+        bot.reply_to(msg, f"Gagal kirim ke arsip: `{e}`", parse_mode="Markdown")
+
+
 @bot.callback_query_handler(func=lambda c: c.data.startswith("qov:"))
 def cb_quota_override(c):
     if c.from_user.id != ADMIN_ID:
