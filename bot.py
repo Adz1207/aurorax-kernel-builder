@@ -1903,6 +1903,11 @@ def ask_extract_part(chat_id: int, msg_id: int = None):
     text = (
         f"📦 *Extract Partisi dari Link ROM `.zip`* (`Rp{PRICE_EXTRACT:,}`)\n"
         "_Mendukung Recovery/OTA ROM `.zip` & `payload.bin` (tanpa download ROM penuh)._\n\n"
+        "✅ *Sumber Link yang Support (Direct `.zip`):*\n"
+        "• *Xiaomi / POCO / Redmi:* ambil link *Recovery ROM* (`.zip`) di `xmfirmwareupdater.com` atau `mirom.ezbox.idv.tw`\n"
+        "• *OnePlus / Realme / Oppo:* ambil link OTA `.zip` lewat aplikasi *Oxygen Updater*\n"
+        "• *Custom ROM / Pixel / Nothing:* direct link `.zip` dari GitHub Releases / server resmi\n\n"
+        "❌ *Tidak Support:* Fastboot ROM (`.tgz`), firmware Odin Samsung (`AP_.tar.md5`), atau halaman web non-direct (MediaFire/TeraBox).\n\n"
         "Pilih partisi yang ingin diambil:"
     )
     if msg_id:
@@ -2297,7 +2302,8 @@ def cb_expart(c):
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:extract"))
     bot.edit_message_text(
         f"Partisi dipilih: *`{part}`* (`Rp{PRICE_EXTRACT:,}`)\n\n"
-        "Sekarang kirim *direct link ROM `.zip`* (Recovery/OTA ROM yang mendukung HTTP Range):",
+        "Sekarang kirim *direct link Recovery / OTA ROM `.zip`* (harus link langsung ke file `.zip`, bukan `.tgz` / halaman web).\n"
+        "Contoh: `https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/.../miui_...zip`",
         c.message.chat.id,
         c.message.message_id,
         parse_mode="Markdown",
