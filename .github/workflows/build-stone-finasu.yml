@@ -65,6 +65,95 @@ jobs:
             fi
           done
 
+          # Linux 5.4 compat: SELinux uses selinux_state.ss->policydb + policy_rwlock (no selinux_state.policy)
+          if ! grep -q "policy_mutex" security/selinux/include/security.h; then
+            python3 - << 'EOF'
+          import re
+
+          # 1. Patch rules.c
+          rp = "drivers/kernelsu/selinux/rules.c"
+          rs = open(rp).read()
+          rs = rs.replace("struct selinux_policy *backup_sepolicy;", "struct selinux_policy *backup_sepolicy = NULL;")
+
+          # Replace apply_kernelsu_rules lock/dup header
+          old_apply_hdr = """    struct selinux_policy *pol, *old_pol;
+              struct policydb *db;
+
+              if (!getenforce()) {
+                  pr_info("SELinux permissive or disabled, apply rules!\\n");
+              }
+
+              mutex_lock(&selinux_state.policy_mutex);"""
+          rs = re.sub(
+              r"void apply_kernelsu_rules\(\)\s*\{.*?db = &pol->policydb;.*?#endif\s*",
+              """void apply_kernelsu_rules()
+          {
+              struct policydb *db;
+              u32 seqno;
+
+              if (!getenforce()) {
+                  pr_info("SELinux permissive or disabled, apply rules!\\n");
+              }
+
+              write_lock_irq(&selinux_state.ss->policy_rwlock);
+              db = &selinux_state.ss->policydb;
+          """,
+              rs,
+              count=1,
+              flags=re.S,
+          )
+
+          # Replace apply_kernelsu_rules tail
+          rs = re.sub(
+              r"rcu_assign_pointer\(selinux_state\.policy, pol\);.*?mutex_unlock\(&selinux_state\.policy_mutex\);\s*\}",
+              """seqno = ++selinux_state.ss->latest_granting;
+              write_unlock_irq(&selinux_state.ss->policy_rwlock);
+              reset_avc_cache(seqno);
+          }""",
+              rs,
+              count=1,
+              flags=re.S,
+          )
+
+          # Replace handle_sepolicy header & lock/dup
+          rs = rs.replace("struct selinux_policy *pol, *old_pol;\n    struct policydb *db;", "struct policydb *db;\n    u32 seqno = 0;")
+          rs = re.sub(
+              r"mutex_lock\(&selinux_state\.policy_mutex\);.*?db = &pol->policydb;",
+              """write_lock_irq(&selinux_state.ss->policy_rwlock);
+              db = &selinux_state.ss->policydb;""",
+              rs,
+              count=1,
+              flags=re.S,
+          )
+
+          # Replace handle_sepolicy tail
+          rs = re.sub(
+              r"#if !defined\(CONFIG_KSU_SUSFS\).*?out_free:",
+              """seqno = ++selinux_state.ss->latest_granting;
+              write_unlock_irq(&selinux_state.ss->policy_rwlock);
+              reset_avc_cache(seqno);
+              ret = success_cmd_count;
+              goto out_free;
+
+          out_drop_new_policy:
+              write_unlock_irq(&selinux_state.ss->policy_rwlock);
+          out_free:""",
+              rs,
+              count=1,
+              flags=re.S,
+          )
+          open(rp, "w").write(rs)
+
+          # 2. Stub ksu_destroy_sepolicy & ksu_dup_sepolicy in sepolicy.c (struct selinux_policy absent on 5.4)
+          sp = "drivers/kernelsu/selinux/sepolicy.c"
+          ss = open(sp).read()
+          idx = ss.find("void ksu_destroy_sepolicy(")
+          if idx != -1:
+              ss = ss[:idx] + "\nvoid ksu_destroy_sepolicy(struct selinux_policy *pol) {}\nstruct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol) { return ERR_PTR(-EOPNOTSUPP); }\n"
+              open(sp, "w").write(ss)
+          EOF
+          fi
+
           # Linux 5.4 compat: backport path_umount if missing
           if ! grep -q "int path_umount(" fs/namespace.c; then
             python3 - << 'EOF'
