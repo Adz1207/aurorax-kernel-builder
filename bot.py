@@ -219,6 +219,10 @@ try:
     db.execute("ALTER TABLE orders_v3 ADD COLUMN priority INT DEFAULT 0")
 except sqlite3.OperationalError:
     pass
+try:
+    db.execute("ALTER TABLE wallets ADD COLUMN ref_earned INT DEFAULT 0")
+except sqlite3.OperationalError:
+    pass
 for row in DEFAULT_CATALOG:
     db.execute("INSERT OR IGNORE INTO catalog VALUES (?,?,?,?,?,?)", row)
     db.execute("UPDATE catalog SET label=? WHERE codename=?", (row[1], row[0]))
@@ -656,7 +660,7 @@ def ensure_wallet(user_id: int, referred_by: int = 0):
     row = db.execute("SELECT balance, referred_by FROM wallets WHERE user_id=?", (user_id,)).fetchone()
     if not row:
         ref = referred_by if (referred_by and referred_by != user_id) else 0
-        db.execute("INSERT INTO wallets VALUES (?,?,?)", (user_id, 0, ref))
+        db.execute("INSERT INTO wallets(user_id, balance, referred_by, ref_earned) VALUES (?,?,?,0)", (user_id, 0, ref))
         db.commit()
 
 
@@ -680,6 +684,8 @@ def reward_referrer(user_id: int, paid_amount: int):
     bonus = (paid_amount * REFERRAL_PCT) // 100
     if bonus > 0:
         add_balance(ref_id, bonus)
+        db.execute("UPDATE wallets SET ref_earned = COALESCE(ref_earned, 0) + ? WHERE user_id=?", (bonus, ref_id))
+        db.commit()
         try:
             bot.send_message(
                 ref_id,
@@ -1304,8 +1310,9 @@ def build_main_menu(page: int = 0):
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
     kb.row(
         InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
-        InlineKeyboardButton("💰 Saldo & Referral", callback_data="tool:wallet"),
+        InlineKeyboardButton("👤 Profil & Referral", callback_data="tool:profile"),
     )
+    kb.add(InlineKeyboardButton("💰 Top-Up Saldo Wallet", callback_data="tool:wallet"))
 
     text = (
         "⚡ *AuroraX Kernel Builder*\n"
@@ -1426,6 +1433,52 @@ def menu(msg):
     ensure_wallet(uid, ref_id)
     text, kb = build_main_menu(0)
     bot.reply_to(msg, text, parse_mode="Markdown", reply_markup=kb)
+
+
+def build_profile_view(user) -> tuple[str, InlineKeyboardMarkup]:
+    uid = user.id
+    ensure_wallet(uid)
+    row = db.execute("SELECT balance, COALESCE(ref_earned, 0), COALESCE(referred_by, 0) FROM wallets WHERE user_id=?", (uid,)).fetchone()
+    bal, ref_earned, ref_by = (int(row[0]), int(row[1]), int(row[2])) if row else (0, 0, 0)
+    ref_count = db.execute("SELECT COUNT(*) FROM wallets WHERE referred_by=?", (uid,)).fetchone()[0]
+    cnt_k = db.execute("SELECT COUNT(*) FROM orders_v3 WHERE user_id=?", (uid,)).fetchone()[0]
+    cnt_g = db.execute("SELECT COUNT(*) FROM gki_finasu_orders WHERE user_id=?", (uid,)).fetchone()[0]
+    cnt_s = db.execute("SELECT COUNT(*) FROM smali_orders WHERE user_id=?", (uid,)).fetchone()[0]
+    cnt_e = db.execute("SELECT COUNT(*) FROM extract_orders WHERE user_id=?", (uid,)).fetchone()[0]
+    me = bot.get_me().username
+    ref_link = f"https://t.me/{me}?start=ref_{uid}"
+    uname = f"@{user.username}" if user.username else (user.first_name or "User")
+    upline_txt = f"`{ref_by}`" if ref_by else "-"
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("💰 Top-Up Saldo Wallet", callback_data="tool:wallet"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+    text = (
+        "👤 *Profil & Program Referral*\n\n"
+        f"• Akun: {uname} (`{uid}`)\n"
+        f"• Saldo Wallet Aktif: *Rp{bal:,}*\n"
+        f"• Diundang oleh: {upline_txt}\n\n"
+        f"🤝 *Statistik Referral (Komisi {REFERRAL_PCT}%):*\n"
+        f"• Teman Diundang: *{ref_count} orang*\n"
+        f"• Total Komisi Masuk: *Rp{ref_earned:,}*\n"
+        f"• Link Referral Anda:\n`{ref_link}`\n\n"
+        "📦 *Total Riwayat Order Anda:*\n"
+        f"• Recompile Kernel: `{cnt_k}` | GKI FinaSU: `{cnt_g}`\n"
+        f"• Smali Patcher: `{cnt_s}` | Extract ROM: `{cnt_e}`"
+    )
+    return text, kb
+
+
+@bot.message_handler(commands=["profile", "profil"])
+def cmd_profile(msg):
+    text, kb = build_profile_view(msg.from_user)
+    bot.reply_to(msg, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:profile")
+def cb_profile(c):
+    bot.answer_callback_query(c.id)
+    text, kb = build_profile_view(c.from_user)
+    bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "tool:wallet")
