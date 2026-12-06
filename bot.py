@@ -653,6 +653,7 @@ def run_fcetool_job(oid: str):
             ADMIN_ID,
             f"✅ Extract SUKSES & terkirim!\nOrder: #{oid}\nPartisi: {part_name} ({fsize/1024/1024:.2f} MB)\nChat ID: {chat_id}",
         )
+        post_channel_testi("✅ ORDER SELESAI & TERKIRIM!", oid, uid, f"Extract Partisi ROM (`{part_name}`)", "Sukses 100% & terkirim otomatis ke pemesan ⚡")
     except subprocess.TimeoutExpired:
         db.execute("UPDATE extract_orders SET status='failed' WHERE order_id=?", (oid,))
         db.commit()
@@ -797,6 +798,34 @@ def is_free_tester(username: str) -> bool:
     return db.execute("SELECT 1 FROM free_users WHERE username=?", (u,)).fetchone() is not None
 
 
+def mask_uid(uid: int) -> str:
+    s = str(uid)
+    return f"{s[:4]}***{s[-3:]}" if len(s) >= 7 else f"{s[:2]}***"
+
+
+def post_channel_testi(title: str, oid: str, uid: int, service: str, status_line: str):
+    target, _ = get_fsub_config()
+    if not target:
+        return
+    try:
+        chat_ref = int(target) if re.match(r"^-?\d+$", target) else target
+        me = bot.get_me().username
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("⚡ Order Sekarang di Bot", url=f"https://t.me/{me}"))
+        bot.send_message(
+            chat_ref,
+            f"*{title}*\n\n"
+            f"• Order: `#{oid}`\n"
+            f"• Layanan: {service}\n"
+            f"• Pemesan: `ID {mask_uid(uid)}`\n"
+            f"• Status: {status_line}",
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+    except Exception:
+        pass
+
+
 def get_archive_target(brand_key: str) -> tuple[str, str]:
     chat_id = get_setting("archive_group_id", "")
     if not chat_id:
@@ -839,6 +868,7 @@ def trigger_gh_build(
                 "codename": codename or "device",
                 "archive_chat_id": arch_chat,
                 "archive_topic_id": arch_topic,
+                "testi_chat_id": get_fsub_config()[0],
             },
         },
         timeout=15,
@@ -861,6 +891,7 @@ def trigger_gh_smali(oid: str, chat_id: int, jar_source: str, api: int, patches:
                 "patches": patches,
                 "chat_id": str(chat_id),
                 "order_id": oid,
+                "testi_chat_id": get_fsub_config()[0],
             },
         },
         timeout=15,
@@ -885,6 +916,7 @@ def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str) -
                 "order_id": oid,
                 "archive_chat_id": arch_chat,
                 "archive_topic_id": arch_topic,
+                "testi_chat_id": get_fsub_config()[0],
             },
         },
         timeout=15,
@@ -1059,6 +1091,7 @@ def start_smali_order(oid: str, override_quota: bool = False) -> tuple[bool, str
         record_gh_usage("smali", oid, EST_MIN_SMALI)
         db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
         db.commit()
+        post_channel_testi("🔥 ORDER DITERIMA & DIPROSES", oid, uid, f"Smali Patcher (API {api})", "Sedang diproses otomatis 24/7 ⚡")
         return True, "started"
     return False, f"http:{code}"
 
@@ -1083,6 +1116,7 @@ def start_gki_finasu_order(oid: str, override_quota: bool = False) -> tuple[bool
         record_gh_usage("gki", oid, EST_MIN_GKI)
         db.execute("UPDATE gki_finasu_orders SET status='building' WHERE order_id=?", (oid,))
         db.commit()
+        post_channel_testi("🔥 ORDER DITERIMA & DIPROSES", oid, uid, f"GKI FinaSU Built-in ({gki_branch} | {brand})", "Sedang di-compile otomatis 24/7 ⚡")
         return True, "started"
     return False, f"http:{code}"
 
@@ -1153,6 +1187,7 @@ def process_queue_once(override_quota: bool = False) -> bool:
         record_gh_usage("build", oid, EST_MIN_BUILD)
         db.execute("UPDATE orders_v3 SET status='building' WHERE order_id=?", (oid,))
         db.commit()
+        post_channel_testi("🔥 ORDER DITERIMA & DIPROSES", oid, uid, f"Recompile Kernel ({label} | {mode.upper()} | {brand})", "Sedang di-compile otomatis 24/7 ⚡")
         bot.send_message(
             chat_id,
             f"Build Order *#{oid}* ({label} | {mode.upper()} | {brand}) mulai berjalan di GitHub Actions (±10–15 menit). File ZIP akan dikirim otomatis ke sini.",
