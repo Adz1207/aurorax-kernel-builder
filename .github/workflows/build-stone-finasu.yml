@@ -58,6 +58,13 @@ jobs:
           EOF
           fi
 
+          # Linux 5.4 compat: put_task_struct / get_task_struct require <linux/sched/task.h>
+          for f in $(grep -rlE "put_task_struct|get_task_struct" drivers/kernelsu/ || true); do
+            if ! grep -q "linux/sched/task.h" "$f"; then
+              sed -i '1i #include <linux/sched/task.h>' "$f"
+            fi
+          done
+
           # Linux 5.4 compat: backport path_umount if missing
           if ! grep -q "int path_umount(" fs/namespace.c; then
             python3 - << 'EOF'
