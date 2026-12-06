@@ -664,7 +664,28 @@ def is_free_tester(username: str) -> bool:
     return db.execute("SELECT 1 FROM free_users WHERE username=?", (u,)).fetchone() is not None
 
 
-def trigger_gh_build(oid: str, chat_id: int, repo: str, branch: str, defconfig: str, image: str, mode: str, brand: str) -> tuple[bool, int]:
+def get_archive_target(brand_key: str) -> tuple[str, str]:
+    chat_id = get_setting("archive_group_id", "")
+    if not chat_id:
+        return "", ""
+    tid = get_setting(f"archive_topic_{brand_key}", "") or get_setting("archive_topic_other", "")
+    return chat_id, tid
+
+
+def trigger_gh_build(
+    oid: str,
+    chat_id: int,
+    repo: str,
+    branch: str,
+    defconfig: str,
+    image: str,
+    mode: str,
+    brand: str,
+    codename: str = "device",
+    label: str = "",
+) -> tuple[bool, int]:
+    bkey = classify_device_brand(codename, label, repo)
+    arch_chat, arch_topic = get_archive_target(bkey)
     r = requests.post(
         f"https://api.github.com/repos/{GH_REPO}/actions/workflows/universal-builder.yml/dispatches",
         headers={
@@ -682,6 +703,9 @@ def trigger_gh_build(oid: str, chat_id: int, repo: str, branch: str, defconfig: 
                 "brand": brand,
                 "chat_id": str(chat_id),
                 "order_id": oid,
+                "codename": codename or "device",
+                "archive_chat_id": arch_chat,
+                "archive_topic_id": arch_topic,
             },
         },
         timeout=15,
@@ -712,6 +736,7 @@ def trigger_gh_smali(oid: str, chat_id: int, jar_source: str, api: int, patches:
 
 
 def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str) -> tuple[bool, int]:
+    arch_chat, arch_topic = get_archive_target("gki")
     r = requests.post(
         f"https://api.github.com/repos/{GH_REPO}/actions/workflows/gki-finasu-builder.yml/dispatches",
         headers={
@@ -725,6 +750,8 @@ def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str) -
                 "brand": brand,
                 "chat_id": str(chat_id),
                 "order_id": oid,
+                "archive_chat_id": arch_chat,
+                "archive_topic_id": arch_topic,
             },
         },
         timeout=15,
@@ -974,12 +1001,12 @@ def process_queue_once(override_quota: bool = False) -> bool:
     if active >= MAX_CONCURRENT_BUILDS:
         return False
     row = db.execute(
-        "SELECT order_id, user_id, chat_id, label, repo, branch, defconfig, image, mode, brand "
+        "SELECT order_id, user_id, chat_id, codename, label, repo, branch, defconfig, image, mode, brand "
         "FROM orders_v3 WHERE status='queued' ORDER BY COALESCE(priority, 0) DESC, rowid ASC LIMIT 1"
     ).fetchone()
     if not row:
         return False
-    oid, uid, chat_id, label, repo, branch, defconfig, image, mode, brand = row
+    oid, uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand = row
     if not override_quota:
         q_ok, reason, *_ = check_quota(EST_MIN_BUILD)
         if not q_ok:
@@ -987,7 +1014,7 @@ def process_queue_once(override_quota: bool = False) -> bool:
             db.commit()
             notify_admin_quota_exceeded("build", oid, uid, f"{label} | {mode} | {brand}", EST_MIN_BUILD, reason)
             return False
-    ok, code = trigger_gh_build(oid, chat_id, repo, branch, defconfig, image, mode, brand)
+    ok, code = trigger_gh_build(oid, chat_id, repo, branch, defconfig, image, mode, brand, codename=codename or "device", label=label or "")
     if ok:
         record_gh_usage("build", oid, EST_MIN_BUILD)
         db.execute("UPDATE orders_v3 SET status='building' WHERE order_id=?", (oid,))
@@ -1588,6 +1615,62 @@ def cmd_setquota(msg):
     set_setting("monthly_limit_min", str(m_lim))
     set_setting("daily_limit_min", str(d_lim))
     bot.reply_to(msg, f"✅ Batas kuota diperbarui!\n• Bulanan: `{m_lim} menit`\n• Harian: `{d_lim} menit` (`0` = nonaktif)", parse_mode="Markdown")
+
+
+@bot.message_handler(commands=["gettopic"])
+def cmd_gettopic(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    cid = msg.chat.id
+    tid = getattr(msg, "message_thread_id", None) or 0
+    bot.reply_to(
+        msg,
+        f"📌 *Info Chat / Topic:*\n"
+        f"• Chat ID: `{cid}`\n"
+        f"• Topic ID (`message_thread_id`): `{tid}`\n\n"
+        "Untuk langsung mengikat Topic ini sebagai arsip otomatis, ketik di Topic ini:\n"
+        "`/setarchive xiaomi` | `samsung` | `transsion` | `gki` | `other`",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(commands=["setarchive"])
+def cmd_setarchive(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    parts = msg.text.split()
+    valid = ("xiaomi", "samsung", "transsion", "gki", "other")
+    if len(parts) != 2 or parts[1].lower() not in valid:
+        return bot.reply_to(
+            msg,
+            "Format: `/setarchive <kategori>` (ketik langsung di dalam Topic grup arsip Anda)\n"
+            f"Kategori: `{'`, `'.join(valid)}`",
+            parse_mode="Markdown",
+        )
+    cat = parts[1].lower()
+    cid = str(msg.chat.id)
+    tid = str(getattr(msg, "message_thread_id", None) or 0)
+    set_setting("archive_group_id", cid)
+    set_setting(f"archive_topic_{cat}", tid)
+    bot.reply_to(
+        msg,
+        f"✅ Topic arsip untuk *{cat.upper()}* tersimpan!\n• Grup: `{cid}`\n• Topic ID: `{tid}`\n\n"
+        "Setiap build kernel kategori ini yang sukses tanpa error akan otomatis tersimpan ke Topic ini.",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(commands=["listarchive"])
+def cmd_listarchive(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    gid = get_setting("archive_group_id", "(belum diset)")
+    lines = [f"• `{k}`: Topic `{get_setting('archive_topic_' + k, '-')}`" for k in ("xiaomi", "samsung", "transsion", "gki", "other")]
+    bot.reply_to(
+        msg,
+        f"📦 *Konfigurasi Grup Arsip Otomatis*\n• Grup ID: `{gid}`\n" + "\n".join(lines),
+        parse_mode="Markdown",
+    )
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("qov:"))

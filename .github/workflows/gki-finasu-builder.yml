@@ -27,6 +27,16 @@ on:
         required: true
         default: "GKIMANUAL"
         type: string
+      archive_chat_id:
+        description: "Private archive group chat_id (optional)"
+        required: false
+        default: ""
+        type: string
+      archive_topic_id:
+        description: "Private archive group message_thread_id (optional)"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   build:
@@ -101,6 +111,8 @@ jobs:
           BRAND: ${{ github.event.inputs.brand }}
           CHAT_ID: ${{ github.event.inputs.chat_id }}
           ORDER_ID: ${{ github.event.inputs.order_id }}
+          ARCH_CHAT: ${{ github.event.inputs.archive_chat_id }}
+          ARCH_TOPIC: ${{ github.event.inputs.archive_topic_id }}
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
@@ -129,7 +141,9 @@ jobs:
           split_boot;
           flash_boot;
           EOF
-          OUTZIP="${BRAND}-FinaSU-${GKI_BRANCH}-${ORDER_ID}.zip"
+          KREL=$(cat kernel/out/include/config/kernel.release 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+' || echo "gki")
+          TODAY=$(date +%Y%m%d)
+          OUTZIP="AuroraX-GKI-${KREL}-finasu-${BRAND}-${TODAY}.zip"
           (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
           ls -lh "$OUTZIP"
           echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
@@ -149,6 +163,22 @@ jobs:
                 --data-urlencode "text=$MSG" >/dev/null
             fi
           fi
+          if [ -n "$ARCH_CHAT" ] && [ -n "$BOT_TOKEN" ]; then
+            ACAP=$(printf '📦 ARSIP KERNEL GKI SUKSES\nBranch: %s | Kernel: %s\nMode: #finasu | Brand: %s\nOrder: #%s | Tanggal: %s' \
+              "$GKI_BRANCH" "$KREL" "$BRAND" "$ORDER_ID" "$TODAY")
+            if [ -n "$ARCH_TOPIC" ] && [ "$ARCH_TOPIC" != "0" ]; then
+              curl -s -F "chat_id=${ARCH_CHAT}" \
+                -F "message_thread_id=${ARCH_TOPIC}" \
+                -F "document=@${OUTZIP}" \
+                -F "caption=${ACAP}" \
+                "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
+            else
+              curl -s -F "chat_id=${ARCH_CHAT}" \
+                -F "document=@${OUTZIP}" \
+                -F "caption=${ACAP}" \
+                "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
+            fi
+          fi
 
       - name: Upload Artifact (Fallback for Manual Runs)
         if: github.event.inputs.chat_id == ''
@@ -164,6 +194,8 @@ jobs:
           BRAND: ${{ github.event.inputs.brand }}
           CHAT_ID: ${{ github.event.inputs.chat_id }}
           ORDER_ID: ${{ github.event.inputs.order_id }}
+          ARCH_CHAT: ${{ github.event.inputs.archive_chat_id }}
+          ARCH_TOPIC: ${{ github.event.inputs.archive_topic_id }}
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
