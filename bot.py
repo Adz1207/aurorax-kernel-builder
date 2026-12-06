@@ -19,7 +19,7 @@ import zipfile
 import zlib
 import requests
 import telebot
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton, BotCommand
 
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 ADMIN_ID = int(os.environ["KERNEL_ADMIN_ID"])
@@ -1419,7 +1419,28 @@ def ask_priority(chat_id: int, st: dict, msg_id: int = None):
         bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
 
 
-@bot.message_handler(commands=["start", "kernel"])
+def persistent_bottom_kb() -> ReplyKeyboardMarkup:
+    rkb = ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
+    rkb.row(KeyboardButton("⚡ Buka Menu Utama"))
+    rkb.row(KeyboardButton("👤 Profil & Referral"), KeyboardButton("🔍 Cek boot.img"))
+    return rkb
+
+
+def register_bot_commands():
+    try:
+        bot.set_my_commands([
+            BotCommand("start", "⚡ Buka Menu Utama"),
+            BotCommand("profile", "👤 Profil, Saldo & Referral"),
+            BotCommand("finasu", "🔥 FinaSU Built-in (GKI 5.10–6.12)"),
+            BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
+            BotCommand("extract", "📦 Extract Partisi ROM"),
+            BotCommand("cekboot", "🔍 Cek boot.img / AnyKernel3 (Gratis)"),
+        ])
+    except Exception:
+        pass
+
+
+@bot.message_handler(commands=["start", "kernel", "menu"])
 def menu(msg):
     uid = msg.from_user.id
     user_state.pop(uid, None)
@@ -1431,8 +1452,10 @@ def menu(msg):
         except ValueError:
             ref_id = 0
     ensure_wallet(uid, ref_id)
+    if msg.chat.type == "private":
+        bot.send_message(msg.chat.id, "Selamat datang di *AuroraX Kernel Builder*! Gunakan tombol cepat di bawah kapan saja.", parse_mode="Markdown", reply_markup=persistent_bottom_kb())
     text, kb = build_main_menu(0)
-    bot.reply_to(msg, text, parse_mode="Markdown", reply_markup=kb)
+    bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
 
 
 def build_profile_view(user) -> tuple[str, InlineKeyboardMarkup]:
@@ -2764,10 +2787,34 @@ def handle_text(msg):
     if msg.text.startswith("/"):
         return
     uid = msg.from_user.id
+    txt = msg.text.strip()
+    if msg.chat.type == "private":
+        if txt in ("⚡ Buka Menu Utama", "Buka Menu", "Menu", "menu"):
+            user_state.pop(uid, None)
+            ensure_wallet(uid)
+            text, kb = build_main_menu(0)
+            return bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+        if txt == "👤 Profil & Referral":
+            user_state.pop(uid, None)
+            text, kb = build_profile_view(msg.from_user)
+            return bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+        if txt == "🔍 Cek boot.img":
+            user_state[uid] = {"step": "wait_boot_scan"}
+            kb = InlineKeyboardMarkup()
+            kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+            return bot.send_message(
+                msg.chat.id,
+                "Kirim file *`boot.img`* (hingga 2 GB) atau file *AnyKernel3 `.zip`* langsung ke chat ini, atau kirim link download.",
+                parse_mode="Markdown",
+                reply_markup=kb,
+            )
     st = user_state.get(uid)
     if not st:
+        if msg.chat.type == "private":
+            ensure_wallet(uid)
+            text, kb = build_main_menu(0)
+            return bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
         return
-    txt = msg.text.strip()
     step = st.get("step")
 
     if step == "wait_gki_brand":
@@ -3152,5 +3199,6 @@ def admin_action(c):
 
 
 if __name__ == "__main__":
+    register_bot_commands()
     threading.Thread(target=queue_worker, daemon=True).start()
     bot.infinity_polling(skip_pending=True)
