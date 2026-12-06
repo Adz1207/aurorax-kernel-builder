@@ -1,4 +1,4 @@
-name: Build Vertex-Awakened FinaSU (stone / moonstone 5.4)
+name: Build Vertex-Awakened FolkPatch (stone / moonstone 5.4)
 
 on:
   push:
@@ -28,193 +28,31 @@ jobs:
           tar -xzf clang.tar.gz -C $HOME/clang
           rm -f clang.tar.gz
 
-      - name: Integrate LyraVoid/FinaSU Built-in & Linux 5.4 Compat Patches
+      - name: Configure & Compile Vertex-Awakened + FolkPatch
         run: |
           rm -f localversion*
           printf '' > .scmversion
-          curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/main/kernel/setup.sh" | bash -s main
-
-          # Linux < 5.8 compat: <linux/pgtable.h> -> <asm/pgtable.h>
-          if [ ! -f include/linux/pgtable.h ]; then
-            grep -rl "linux/pgtable.h" drivers/kernelsu/ | xargs -r sed -i 's|<linux/pgtable.h>|<asm/pgtable.h>|g'
-          fi
-
-          # Linux < 5.7 compat: TWA_RESUME -> true
-          if ! grep -q "TWA_RESUME" include/linux/task_work.h; then
-            grep -rl "TWA_RESUME" drivers/kernelsu/ | xargs -r sed -i 's/\bTWA_RESUME\b/true/g'
-          fi
-
-          # Linux < 5.9 compat: fsnotify_ops.handle_inode_event -> handle_event
-          if ! grep -q "handle_inode_event" include/linux/fsnotify_backend.h; then
-            python3 - << 'EOF'
-          p = "drivers/kernelsu/manager/pkg_observer.c"
-          s = open(p).read()
-          old_sig = "static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct inode *inode, struct inode *dir,\n                                  const struct qstr *file_name, u32 cookie)"
-          new_sig = "static int ksu_handle_inode_event(struct fsnotify_group *group, struct inode *inode, u32 mask,\n                                  const void *data, int data_type, const struct qstr *file_name,\n                                  u32 cookie, struct fsnotify_iter_info *iter_info)"
-          assert old_sig in s, "ksu_handle_inode_event signature not found"
-          s = s.replace(old_sig, new_sig, 1)
-          s = s.replace(".handle_inode_event = ksu_handle_inode_event,", ".handle_event = ksu_handle_inode_event,", 1)
-          open(p, "w").write(s)
-          EOF
-          fi
-
-          # Linux 5.4 compat: put_task_struct / get_task_struct require <linux/sched/task.h>
-          for f in $(grep -rlE "put_task_struct|get_task_struct" drivers/kernelsu/ || true); do
-            if ! grep -q "linux/sched/task.h" "$f"; then
-              sed -i '1i #include <linux/sched/task.h>' "$f"
-            fi
-          done
-
-          # Linux 5.4 compat: SELinux uses selinux_state.ss->policydb + policy_rwlock (no selinux_state.policy)
-          if ! grep -q "policy_mutex" security/selinux/include/security.h; then
-            python3 - << 'EOF'
-          import re
-
-          # 1. Patch rules.c
-          rp = "drivers/kernelsu/selinux/rules.c"
-          rs = open(rp).read()
-          rs = rs.replace("struct selinux_policy *backup_sepolicy;", "struct selinux_policy *backup_sepolicy = NULL;")
-
-          # Replace apply_kernelsu_rules lock/dup header
-          rs = re.sub(
-              r"void apply_kernelsu_rules\(\)\s*\{.*?db = &pol->policydb;.*?#endif\s*",
-              lambda _: r"""void apply_kernelsu_rules()
-          {
-              struct policydb *db;
-              u32 seqno;
-
-              if (!getenforce()) {
-                  pr_info("SELinux permissive or disabled, apply rules!\n");
-              }
-
-              write_lock_irq(&selinux_state.ss->policy_rwlock);
-              db = &selinux_state.ss->policydb;
-          """,
-              rs,
-              count=1,
-              flags=re.S,
-          )
-
-          # Replace apply_kernelsu_rules tail
-          rs = re.sub(
-              r"rcu_assign_pointer\(selinux_state\.policy, pol\);.*?mutex_unlock\(&selinux_state\.policy_mutex\);\s*\}",
-              """seqno = ++selinux_state.ss->latest_granting;
-              write_unlock_irq(&selinux_state.ss->policy_rwlock);
-              reset_avc_cache(seqno);
-          }""",
-              rs,
-              count=1,
-              flags=re.S,
-          )
-
-          # Replace handle_sepolicy header & lock/dup
-          rs = rs.replace("struct selinux_policy *pol, *old_pol;\n    struct policydb *db;", "struct policydb *db;\n    u32 seqno = 0;")
-          rs = re.sub(
-              r"mutex_lock\(&selinux_state\.policy_mutex\);.*?db = &pol->policydb;",
-              """write_lock_irq(&selinux_state.ss->policy_rwlock);
-              db = &selinux_state.ss->policydb;""",
-              rs,
-              count=1,
-              flags=re.S,
-          )
-
-          # Replace handle_sepolicy tail
-          rs = re.sub(
-              r"#if !defined\(CONFIG_KSU_SUSFS\).*?out_free:",
-              """seqno = ++selinux_state.ss->latest_granting;
-              write_unlock_irq(&selinux_state.ss->policy_rwlock);
-              reset_avc_cache(seqno);
-              ret = success_cmd_count;
-              goto out_free;
-
-          out_drop_new_policy:
-              write_unlock_irq(&selinux_state.ss->policy_rwlock);
-          out_free:""",
-              rs,
-              count=1,
-              flags=re.S,
-          )
-          open(rp, "w").write(rs)
-
-          # 2. Stub ksu_destroy_sepolicy & ksu_dup_sepolicy in sepolicy.c (struct selinux_policy absent on 5.4)
-          sp = "drivers/kernelsu/selinux/sepolicy.c"
-          ss = open(sp).read()
-          idx = ss.find("void ksu_destroy_sepolicy(")
-          if idx != -1:
-              ss = ss[:idx] + "\nvoid ksu_destroy_sepolicy(struct selinux_policy *pol) {}\nstruct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol) { return ERR_PTR(-EOPNOTSUPP); }\n"
-              open(sp, "w").write(ss)
-          EOF
-          fi
-
-          # Linux 5.4 compat: backport path_umount if missing
-          if ! grep -q "int path_umount(" fs/namespace.c; then
-            python3 - << 'EOF'
-          p = "fs/namespace.c"
-          s = open(p).read()
-          bp = """static int can_umount(const struct path *path, int flags)
-          {
-          \tstruct mount *mnt = real_mount(path->mnt);
-
-          \tif (!may_mount())
-          \t\treturn -EPERM;
-          \tif (path->dentry != path->mnt->mnt_root)
-          \t\treturn -EINVAL;
-          \tif (!check_mnt(mnt))
-          \t\treturn -EINVAL;
-          \tif (mnt->mnt.mnt_flags & MNT_LOCKED)
-          \t\treturn -EINVAL;
-          \tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
-          \t\treturn -EPERM;
-          \treturn 0;
-          }
-
-          int path_umount(struct path *path, int flags)
-          {
-          \tstruct mount *mnt = real_mount(path->mnt);
-          \tint ret;
-
-          \tret = can_umount(path, flags);
-          \tif (!ret)
-          \t\tret = do_umount(mnt, flags);
-
-          \tdput(path->dentry);
-          \tmntput_no_expire(mnt);
-          \treturn ret;
-          }
-
-          int ksys_umount("""
-          assert "int ksys_umount(" in s, "ksys_umount not found"
-          open(p, "w").write(s.replace("int ksys_umount(", bp, 1))
-          EOF
-          fi
-
-      - name: Configure & Compile Vertex-Awakened + FinaSU
-        run: |
           export PATH="$HOME/clang/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
           export KBUILD_BUILD_USER="AuroraX"
-          export KBUILD_BUILD_HOST="Vertex-FinaSU"
+          export KBUILD_BUILD_HOST="Vertex-FolkPatch"
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
 
           make -j$(nproc) $MAKE_ARGS stone_defconfig
           ./scripts/config --file out/.config \
-            --set-str LOCALVERSION "-Vertex-Awakened-FinaSU" \
+            --set-str LOCALVERSION "-Vertex-Awakened-FolkPatch" \
             --disable LOCALVERSION_AUTO \
             --enable KALLSYMS \
             --enable KALLSYMS_ALL \
             --enable OVERLAY_FS \
-            --enable KPROBES \
-            --enable EXT4_FS \
-            --enable KSU \
-            --enable KSU_HOOK_TRACEPOINT \
-            --enable KSU_DYNAMIC_MANAGER
+            --enable KPROBES
           make -j$(nproc) $MAKE_ARGS olddefconfig
 
           echo "=== Verifikasi Config ==="
-          grep -E "^CONFIG_(LOCALVERSION|KSU|KALLSYMS|OVERLAY_FS|KPROBES)" out/.config || true
+          grep -E "^CONFIG_(LOCALVERSION|KALLSYMS|OVERLAY_FS|KPROBES)" out/.config || true
           grep -qx "CONFIG_KALLSYMS_ALL=y" out/.config || { echo "GAGAL: CONFIG_KALLSYMS_ALL tidak aktif!"; exit 1; }
-          grep -qx "CONFIG_KSU=y" out/.config || { echo "GAGAL: CONFIG_KSU tidak aktif!"; exit 1; }
+          grep -qx "CONFIG_OVERLAY_FS=y" out/.config || { echo "GAGAL: CONFIG_OVERLAY_FS tidak aktif!"; exit 1; }
 
           make -j$(nproc) $MAKE_ARGS Image
           test -f out/arch/arm64/boot/Image
@@ -229,7 +67,7 @@ jobs:
           cat << 'EOF' > AnyKernel3/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script
           properties() { '
-          kernel.string=Vertex-Awakened-FinaSU (stone/moonstone 5.4)
+          kernel.string=Vertex-Awakened-FolkPatch (stone/moonstone 5.4.305)
           do.devicecheck=1
           device.name1=moonstone
           device.name2=sunstone
@@ -253,13 +91,13 @@ jobs:
           split_boot;
           flash_boot;
           EOF
-          OUTZIP="Vertex-Awakened-FinaSU-stone-$(date +%Y%m%d-%H%M).zip"
+          OUTZIP="Vertex-Awakened-FolkPatch-stone-$(date +%Y%m%d-%H%M).zip"
           (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
           ls -lh "$OUTZIP"
           echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
 
           if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            CAP=$(printf '✅ Build Vertex-Awakened + FinaSU Built-in (stone/moonstone 5.4.305) SELESAI!\nFile: %s\n\nFlash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher. Selalu backup boot.img asli sebelum flash.' "$OUTZIP")
+            CAP=$(printf '✅ Build Vertex-Awakened + FolkPatch (stone/moonstone 5.4.305) SELESAI!\nCONFIG_KALLSYMS_ALL=y | CONFIG_OVERLAY_FS=y | CONFIG_KPROBES=y\nFile: %s\n\nFlash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher, lalu patch boot.img di aplikasi FolkPatch.' "$OUTZIP")
             curl -fsS -F "chat_id=${ADMIN_CHAT_ID}" \
               -F "document=@${OUTZIP}" \
               -F "caption=${CAP}" \
@@ -279,7 +117,7 @@ jobs:
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
           if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            MSG=$(printf '❌ Build Vertex-Awakened-FinaSU (stone) GAGAL.\nLog: %s/%s/actions/runs/%s' \
+            MSG=$(printf '❌ Build Vertex-Awakened-FolkPatch (stone) GAGAL.\nLog: %s/%s/actions/runs/%s' \
               "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
             curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
               -d "chat_id=${ADMIN_CHAT_ID}" \

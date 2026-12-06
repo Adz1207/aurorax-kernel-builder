@@ -88,7 +88,7 @@ DEFAULT_CATALOG = [
     ("sweet", "Redmi Note 10 Pro ( sweet )", "zelodev/kernel_xiaomi_sm6150", "zelo-13", "sweet_defconfig", "Image.gz"),
     ("ginkgo", "Redmi Note 8 ( ginkgo )", "FlopKernel-Series/flop_trinket-mi_kernel", "floppy-unity", "ginkgo-stock_defconfig", "Image.gz"),
     ("joyeuse", "Redmi Note 9 Pro ( joyeuse )", "clarencelol/kernel_xiaomi_sm6250", "kinesis-v29", "vendor/atoll-perf_defconfig", "Image.gz"),
-    ("moonstone", "POCO X5 5G ( moonstone )", "crdroidandroid/android_kernel_xiaomi_sm6375", "17.0", "moonstone_defconfig", "Image.gz"),
+    ("moonstone", "POCO X5 5G ( moonstone )", "mayuresh2543/kernel_xiaomi_stone", "17", "stone_defconfig", "Image"),
 ]
 
 db = sqlite3.connect("orders.db", check_same_thread=False)
@@ -1172,7 +1172,6 @@ def ask_mode(chat_id: int, label: str, msg_id: int = None):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("FolkPatch / APatch (KALLSYMS_ALL)", callback_data="pickmode:folkpatch"))
     kb.add(InlineKeyboardButton("KernelSU-Next Legacy (4.19)", callback_data="pickmode:ksun"))
-    kb.add(InlineKeyboardButton("🔥 FinaSU Built-in (Khusus 5.4+)", callback_data="pickmode:finasu"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = f"Target: *{label}*\nPilih mode build:"
     if msg_id:
