@@ -32,6 +32,8 @@ TG_API_HASH = os.environ.get("TG_API_HASH", "")
 
 PRICE_AURORA = 15000
 PRICE_CUSTOM_BRAND = 25000
+PRICE_SAMSUNG_AURORA = 25000
+PRICE_SAMSUNG_CUSTOM = 35000
 PRICE_EXTRACT = 5000
 PRICE_GKI_BRAND = 5000
 PRICE_SMALI = 15000
@@ -1202,6 +1204,7 @@ def build_main_menu(page: int = 0):
         f"• Smali Patcher (`services.jar`): `Rp{PRICE_SMALI:,}`\n"
         f"• Kernel / FinaSU Built-in (*AuroraX*): `Rp{PRICE_AURORA:,}`\n"
         f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
+        f"• Kernel *Samsung* (incl. opsi Odin `.tar`): `Rp{PRICE_SAMSUNG_AURORA:,}` / Custom `Rp{PRICE_SAMSUNG_CUSTOM:,}`\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
         "📱 *Pilih Merk HP (Kernel < 5.10)* atau pilih layanan di bawah:"
     )
@@ -1255,13 +1258,21 @@ def ask_mode(chat_id: int, label: str, msg_id: int = None):
         bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
 
 
+def is_samsung_state(st: dict) -> bool:
+    return classify_device_brand(st.get("codename", ""), st.get("label", ""), st.get("repo", "")) == "samsung"
+
+
 def ask_brand(chat_id: int, msg_id: int, st: dict):
+    is_sam = is_samsung_state(st)
+    p_aur = PRICE_SAMSUNG_AURORA if is_sam else PRICE_AURORA
+    p_cus = PRICE_SAMSUNG_CUSTOM if is_sam else PRICE_CUSTOM_BRAND
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"Pakai Brand AuroraX - Rp{PRICE_AURORA:,}", callback_data="brand:aurora"))
-    kb.add(InlineKeyboardButton(f"Custom Brand (Nama Sendiri) - Rp{PRICE_CUSTOM_BRAND:,}", callback_data="brand:custom"))
+    kb.add(InlineKeyboardButton(f"Pakai Brand AuroraX - Rp{p_aur:,}", callback_data="brand:aurora"))
+    kb.add(InlineKeyboardButton(f"Custom Brand (Nama Sendiri) - Rp{p_cus:,}", callback_data="brand:custom"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:mode"))
+    sam_note = "\n_Khusus Samsung: sudah termasuk bantuan rakit boot.img / .tar Odin jika diperlukan._" if is_sam else ""
     bot.edit_message_text(
-        f"Target: *{st['label']}*\nMode: *{st['mode'].upper()}*\n\nPilih opsi brand `uname` kernel:",
+        f"Target: *{st['label']}*\nMode: *{st['mode'].upper()}*{sam_note}\n\nPilih opsi brand `uname` kernel:",
         chat_id,
         msg_id,
         parse_mode="Markdown",
@@ -2510,13 +2521,14 @@ def pick_brand_cb(c):
     if not st or st.get("step") != "pick_brand":
         return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
     choice = c.data.split(":")[1]
+    is_sam = is_samsung_state(st)
     if choice == "aurora":
         st["brand"] = "AuroraX"
-        st["base_amount"] = PRICE_AURORA
+        st["base_amount"] = PRICE_SAMSUNG_AURORA if is_sam else PRICE_AURORA
         st["step"] = "pick_prio"
         ask_priority(c.message.chat.id, st, c.message.message_id)
     elif choice == "custom":
-        st["base_amount"] = PRICE_CUSTOM_BRAND
+        st["base_amount"] = PRICE_SAMSUNG_CUSTOM if is_sam else PRICE_CUSTOM_BRAND
         st["step"] = "custom_brand_input"
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
