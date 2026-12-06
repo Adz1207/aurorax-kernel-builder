@@ -37,6 +37,10 @@ PRICE_GKI_BRAND = 5000
 PRICE_SMALI = 15000
 PRICE_PRIORITY = 10000
 REFERRAL_PCT = 10
+EST_MIN_BUILD = 15
+EST_MIN_SMALI = 2
+DEFAULT_MONTHLY_LIMIT_MIN = 1900
+DEFAULT_DAILY_LIMIT_MIN = 0
 ALLOWED_PARTS = ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img")
 SMALI_PATCHES = [
     ("mock-hide", "Mock Location (Hide)"),
@@ -157,6 +161,22 @@ db.execute(
         patches TEXT,
         amount INT,
         status TEXT
+    )"""
+)
+db.execute(
+    """CREATE TABLE IF NOT EXISTS gh_usage(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        day TEXT,
+        month TEXT,
+        kind TEXT,
+        order_id TEXT,
+        est_minutes INT
+    )"""
+)
+db.execute(
+    """CREATE TABLE IF NOT EXISTS bot_settings(
+        k TEXT PRIMARY KEY,
+        v TEXT
     )"""
 )
 try:
@@ -739,31 +759,165 @@ def get_gh_active_runs() -> int:
     return total
 
 
-def enqueue_build(oid: str) -> tuple[bool, str]:
+def wib_day_month() -> tuple[str, str]:
+    tm = time.gmtime(time.time() + 7 * 3600)
+    return time.strftime("%Y-%m-%d", tm), time.strftime("%Y-%m", tm)
+
+
+def get_setting(key: str, default: str) -> str:
+    row = db.execute("SELECT v FROM bot_settings WHERE k=?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def set_setting(key: str, val: str):
+    db.execute("INSERT OR REPLACE INTO bot_settings VALUES (?,?)", (key, str(val)))
+    db.commit()
+
+
+def get_quota_limits() -> tuple[int, int]:
+    m_lim = int(get_setting("monthly_limit_min", str(DEFAULT_MONTHLY_LIMIT_MIN)))
+    d_lim = int(get_setting("daily_limit_min", str(DEFAULT_DAILY_LIMIT_MIN)))
+    return m_lim, d_lim
+
+
+def get_quota_usage() -> tuple[int, int]:
+    day, month = wib_day_month()
+    m_used = db.execute("SELECT COALESCE(SUM(est_minutes), 0) FROM gh_usage WHERE month=?", (month,)).fetchone()[0]
+    d_used = db.execute("SELECT COALESCE(SUM(est_minutes), 0) FROM gh_usage WHERE day=?", (day,)).fetchone()[0]
+    return int(m_used), int(d_used)
+
+
+def check_quota(est_min: int) -> tuple[bool, str, int, int, int, int]:
+    m_lim, d_lim = get_quota_limits()
+    m_used, d_used = get_quota_usage()
+    if m_lim > 0 and (m_used + est_min) > m_lim:
+        return False, f"Kuota BULANAN penuh ({m_used}/{m_lim} menit, butuh +{est_min}m)", m_used, d_used, m_lim, d_lim
+    if d_lim > 0 and (d_used + est_min) > d_lim:
+        return False, f"Kuota HARIAN penuh ({d_used}/{d_lim} menit, butuh +{est_min}m)", m_used, d_used, m_lim, d_lim
+    return True, "ok", m_used, d_used, m_lim, d_lim
+
+
+def record_gh_usage(kind: str, oid: str, est_min: int):
+    day, month = wib_day_month()
+    db.execute("INSERT INTO gh_usage(day, month, kind, order_id, est_minutes) VALUES (?,?,?,?,?)", (day, month, kind, oid, est_min))
+    db.commit()
+    m_lim, _ = get_quota_limits()
+    m_used, _ = get_quota_usage()
+    if m_lim > 0 and m_used >= int(m_lim * 0.8) and get_setting("warn80_month", "") != month:
+        set_setting("warn80_month", month)
+        try:
+            bot.send_message(
+                ADMIN_ID,
+                f"⚠️ *PERINGATAN KUOTA GITHUB 80%*\n"
+                f"Pemakaian bulan `{month}` sudah mencapai *{m_used} / {m_lim} menit* (batas aman Free Tier 2.000 menit/bulan).\n"
+                f"Order yang melebihi batas akan otomatis ditahan & minta konfirmasi Anda dulu.",
+                parse_mode="Markdown",
+            )
+        except Exception:
+            pass
+
+
+def notify_admin_quota_exceeded(kind: str, oid: str, uid: int, detail: str, est_min: int, reason: str):
+    m_used, d_used = get_quota_usage()
+    m_lim, d_lim = get_quota_limits()
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("✅ Izinkan & Jalankan Sekarang", callback_data=f"qov:go:{kind}:{oid}"))
+    kb.add(InlineKeyboardButton("⏸️ Tahan (Auto-Jalan Setelah Reset)", callback_data=f"qov:wait:{kind}:{oid}"))
+    d_line = f"\n• Hari ini: `{d_used} / {d_lim} menit`" if d_lim > 0 else f"\n• Hari ini: `{d_used} menit` _(tanpa limit harian)_"
+    bot.send_message(
+        ADMIN_ID,
+        f"🚨 *ORDER MELEBIHI LIMIT KUOTA GITHUB!*\n"
+        f"Order *#{oid}* ditahan otomatis agar tetap aman di Free Tier.\n\n"
+        f"• Jenis: `{kind.upper()}` (~{est_min} menit)\n"
+        f"• User: `{uid}` | Info: {detail}\n"
+        f"• Alasan: {reason}\n"
+        f"• Bulan ini: `{m_used} / {m_lim} menit`{d_line}\n\n"
+        "Pilih tindakan untuk order ini:",
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+def start_smali_order(oid: str, override_quota: bool = False) -> tuple[bool, str]:
+    row = db.execute(
+        "SELECT user_id, chat_id, jar_source, api, patches FROM smali_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return False, "not_found"
+    uid, chat_id, jar_source, api, patches = row
+    if not override_quota:
+        q_ok, reason, *_ = check_quota(EST_MIN_SMALI)
+        if not q_ok:
+            db.execute("UPDATE smali_orders SET status='quota_hold' WHERE order_id=?", (oid,))
+            db.commit()
+            notify_admin_quota_exceeded("smali", oid, uid, f"API {api} | {patches}", EST_MIN_SMALI, reason)
+            return True, "quota_hold"
+    ok, code = trigger_gh_smali(oid, chat_id, jar_source, api, patches)
+    if ok:
+        record_gh_usage("smali", oid, EST_MIN_SMALI)
+        db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
+        db.commit()
+        return True, "started"
+    return False, f"http:{code}"
+
+
+def enqueue_build(oid: str, override_quota: bool = False) -> tuple[bool, str]:
+    if not override_quota:
+        q_ok, reason, *_ = check_quota(EST_MIN_BUILD)
+        if not q_ok:
+            row = db.execute("SELECT user_id, label, mode, brand FROM orders_v3 WHERE order_id=?", (oid,)).fetchone()
+            uid = row[0] if row else 0
+            detail = f"{row[1]} | {row[2]} | {row[3]}" if row else "-"
+            db.execute("UPDATE orders_v3 SET status='quota_hold' WHERE order_id=?", (oid,))
+            db.commit()
+            notify_admin_quota_exceeded("build", oid, uid, detail, EST_MIN_BUILD, reason)
+            return True, "quota_hold"
     db.execute("UPDATE orders_v3 SET status='queued' WHERE order_id=?", (oid,))
     db.commit()
     pos = db.execute("SELECT COUNT(*) FROM orders_v3 WHERE status='queued'").fetchone()[0]
     active = get_gh_active_runs()
     if active < MAX_CONCURRENT_BUILDS:
-        started = process_queue_once()
+        started = process_queue_once(override_quota=override_quota)
         if started:
             return True, "started"
     return True, f"queued:{pos}"
 
 
-def process_queue_once() -> bool:
+def process_queue_once(override_quota: bool = False) -> bool:
+    # Auto-release quota_wait orders once quota resets (e.g. new month/day)
+    if check_quota(EST_MIN_SMALI)[0]:
+        w_smali = db.execute("SELECT order_id, chat_id, api FROM smali_orders WHERE status='quota_wait' ORDER BY rowid ASC LIMIT 1").fetchone()
+        if w_smali:
+            soid, schat, sapi = w_smali
+            ok, st = start_smali_order(soid)
+            if ok and st == "started":
+                bot.send_message(schat, f"✅ Kuota server sudah reset! Order Smali Patcher *#{soid}* (API {sapi}) sekarang mulai diproses (±1–2 menit).", parse_mode="Markdown")
+                bot.send_message(ADMIN_ID, f"🔄 Auto-jalan Smali Order #{soid} setelah kuota reset.")
+    if check_quota(EST_MIN_BUILD)[0]:
+        db.execute("UPDATE orders_v3 SET status='queued' WHERE status='quota_wait'")
+        db.commit()
+
     active = get_gh_active_runs()
     if active >= MAX_CONCURRENT_BUILDS:
         return False
     row = db.execute(
-        "SELECT order_id, chat_id, label, repo, branch, defconfig, image, mode, brand "
+        "SELECT order_id, user_id, chat_id, label, repo, branch, defconfig, image, mode, brand "
         "FROM orders_v3 WHERE status='queued' ORDER BY COALESCE(priority, 0) DESC, rowid ASC LIMIT 1"
     ).fetchone()
     if not row:
         return False
-    oid, chat_id, label, repo, branch, defconfig, image, mode, brand = row
+    oid, uid, chat_id, label, repo, branch, defconfig, image, mode, brand = row
+    if not override_quota:
+        q_ok, reason, *_ = check_quota(EST_MIN_BUILD)
+        if not q_ok:
+            db.execute("UPDATE orders_v3 SET status='quota_hold' WHERE order_id=?", (oid,))
+            db.commit()
+            notify_admin_quota_exceeded("build", oid, uid, f"{label} | {mode} | {brand}", EST_MIN_BUILD, reason)
+            return False
     ok, code = trigger_gh_build(oid, chat_id, repo, branch, defconfig, image, mode, brand)
     if ok:
+        record_gh_usage("build", oid, EST_MIN_BUILD)
         db.execute("UPDATE orders_v3 SET status='building' WHERE order_id=?", (oid,))
         db.commit()
         bot.send_message(
@@ -1122,9 +1276,11 @@ def pay_with_balance(c):
         user_state.pop(uid, None)
         _, state = enqueue_build(oid)
         bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
-        if state.startswith("queued:"):
+        if state == "quota_hold":
+            bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.", parse_mode="Markdown")
+        elif state.startswith("queued:"):
             bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
-        bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Order #{oid} (Rp{amt:,}) dari User {uid} otomatis masuk antrean/build.")
+        bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Order #{oid} (Rp{amt:,}) dari User {uid} → status: {state}.")
     elif kind == "extract":
         row = db.execute("SELECT user_id, chat_id, amount, status FROM extract_orders WHERE order_id=?", (oid,)).fetchone()
         if not row or row[0] != uid or row[3] != "waiting_payment":
@@ -1161,10 +1317,15 @@ def pay_with_balance(c):
             return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
         add_balance(uid, -amt)
         user_state.pop(uid, None)
-        ok, code = trigger_gh_smali(oid, chat_id, jar_source, api, patches)
-        if ok:
-            db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
-            db.commit()
+        ok, state = start_smali_order(oid)
+        if ok and state == "quota_hold":
+            bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+            bot.send_message(
+                chat_id,
+                f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order Smali Patcher *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+                parse_mode="Markdown",
+            )
+        elif ok:
             bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
             bot.send_message(
                 chat_id,
@@ -1174,8 +1335,8 @@ def pay_with_balance(c):
             bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Smali Order #{oid} (API {api} | Rp{amt:,}) dari User {uid} mulai diproses.")
         else:
             add_balance(uid, amt)
-            bot.answer_callback_query(c.id, f"Gagal trigger server (HTTP {code}), saldo dikembalikan.")
-            bot.send_message(ADMIN_ID, f"[SMALI TRIGGER GAGAL] Order #{oid} HTTP {code}, saldo user {uid} sudah dikembalikan.")
+            bot.answer_callback_query(c.id, f"Gagal trigger server ({state}), saldo dikembalikan.")
+            bot.send_message(ADMIN_ID, f"[SMALI TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
 
 
 @bot.message_handler(commands=["updatebot"])
@@ -1235,6 +1396,80 @@ def cmd_addsaldo(msg):
         return bot.reply_to(msg, "user_id dan nominal harus angka.")
     add_balance(tid, amt)
     bot.reply_to(msg, f"Saldo user `{tid}` ditambah `Rp{amt:,}` → total `Rp{get_balance(tid):,}`.", parse_mode="Markdown")
+
+
+@bot.message_handler(commands=["quota"])
+def cmd_quota(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    day, month = wib_day_month()
+    m_used, d_used = get_quota_usage()
+    m_lim, d_lim = get_quota_limits()
+    rem = max(0, m_lim - m_used) if m_lim > 0 else 9999
+    hb = db.execute("SELECT COUNT(*) FROM orders_v3 WHERE status IN ('quota_hold','quota_wait')").fetchone()[0]
+    hs = db.execute("SELECT COUNT(*) FROM smali_orders WHERE status IN ('quota_hold','quota_wait')").fetchone()[0]
+    d_txt = f"`{d_used} / {d_lim} menit`" if d_lim > 0 else f"`{d_used} menit` _(limit harian nonaktif)_"
+    bot.reply_to(
+        msg,
+        f"📊 *Kuota GitHub Actions (Free Tier Guard)*\n"
+        f"• Bulan `{month}`: `{m_used} / {m_lim} menit` _(sisa ~{rem}m ≈ {rem // EST_MIN_BUILD} Kernel / {rem // EST_MIN_SMALI} Smali)_\n"
+        f"• Hari ini (`{day}`): {d_txt}\n"
+        f"• Order ditahan kuota: `{hb}` Kernel, `{hs}` Smali\n\n"
+        "Ubah batas: `/setquota <bulanan> [harian]`\nContoh: `/setquota 1900 0` atau `/setquota 1900 60`",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(commands=["setquota"])
+def cmd_setquota(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    parts = msg.text.split()
+    if len(parts) not in (2, 3):
+        return bot.reply_to(msg, "Format: `/setquota <menit_bulanan> [menit_harian]`\nContoh: `/setquota 1900 0`", parse_mode="Markdown")
+    try:
+        m_lim = max(0, int(parts[1]))
+        d_lim = max(0, int(parts[2])) if len(parts) == 3 else get_quota_limits()[1]
+    except ValueError:
+        return bot.reply_to(msg, "Nominal menit harus angka.")
+    set_setting("monthly_limit_min", str(m_lim))
+    set_setting("daily_limit_min", str(d_lim))
+    bot.reply_to(msg, f"✅ Batas kuota diperbarui!\n• Bulanan: `{m_lim} menit`\n• Harian: `{d_lim} menit` (`0` = nonaktif)", parse_mode="Markdown")
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("qov:"))
+def cb_quota_override(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    _, act, kind, oid = c.data.split(":")
+    if kind == "build":
+        row = db.execute("SELECT chat_id, status FROM orders_v3 WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[1] not in ("quota_hold", "quota_wait"):
+            return bot.answer_callback_query(c.id, "Order sudah diproses.")
+        chat_id = row[0]
+        if act == "wait":
+            db.execute("UPDATE orders_v3 SET status='quota_wait' WHERE order_id=?", (oid,))
+            db.commit()
+            bot.send_message(chat_id, f"⏳ Order *#{oid}* dijadwalkan otomatis berjalan segera setelah kuota server reset.", parse_mode="Markdown")
+            return bot.edit_message_text(f"⏸️ Order Kernel #{oid} ditahan (auto-jalan setelah reset kuota).", c.message.chat.id, c.message.message_id)
+        _, state = enqueue_build(oid, override_quota=True)
+        bot.answer_callback_query(c.id, "Override dijalankan!")
+        return bot.edit_message_text(f"✅ Order Kernel #{oid} DIIZINKAN (override kuota) → status: `{state}`.", c.message.chat.id, c.message.message_id, parse_mode="Markdown")
+    elif kind == "smali":
+        row = db.execute("SELECT chat_id, api, status FROM smali_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[2] not in ("quota_hold", "quota_wait"):
+            return bot.answer_callback_query(c.id, "Order sudah diproses.")
+        chat_id, api, _ = row
+        if act == "wait":
+            db.execute("UPDATE smali_orders SET status='quota_wait' WHERE order_id=?", (oid,))
+            db.commit()
+            bot.send_message(chat_id, f"⏳ Order Smali Patcher *#{oid}* dijadwalkan otomatis berjalan segera setelah kuota server reset.", parse_mode="Markdown")
+            return bot.edit_message_text(f"⏸️ Order Smali #{oid} ditahan (auto-jalan setelah reset kuota).", c.message.chat.id, c.message.message_id)
+        ok, state = start_smali_order(oid, override_quota=True)
+        if ok:
+            bot.send_message(chat_id, f"✅ Admin menyetujui penjadwalan! Order Smali Patcher *#{oid}* (API {api}) sekarang diproses (±1–2 menit).", parse_mode="Markdown")
+            return bot.edit_message_text(f"✅ Order Smali #{oid} DIIZINKAN (override kuota) & PATCHING...", c.message.chat.id, c.message.message_id)
+        return bot.answer_callback_query(c.id, f"Gagal trigger ({state}).", show_alert=True)
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "noop")
@@ -1423,16 +1658,16 @@ def cb_smali_pay(c):
     uname = c.from_user.username or ""
     if is_free_tester(uname):
         user_state.pop(uid, None)
-        ok, code = trigger_gh_smali(oid, c.message.chat.id, jar_source, api, patches_csv)
+        ok, state = start_smali_order(oid)
+        if ok and state == "quota_hold":
+            return bot.send_message(c.message.chat.id, f"⏳ Order Smali Patcher *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
         if ok:
-            db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
-            db.commit()
             return bot.send_message(
                 c.message.chat.id,
                 f"Mode Uji Coba (Gratis) aktif untuk `@{uname}`!\nOrder Smali Patcher *#{oid}* (API {api}) mulai berjalan di GitHub Actions (±1–2 menit).",
                 parse_mode="Markdown",
             )
-        return bot.send_message(c.message.chat.id, f"Gagal trigger GitHub Actions (HTTP {code}).")
+        return bot.send_message(c.message.chat.id, f"Gagal trigger GitHub Actions ({state}).")
 
     user_state[uid] = {"step": "wait_smali_proof", "order_id": oid}
     bal = get_balance(uid)
@@ -1474,10 +1709,15 @@ def smali_admin_action(c):
         bot.send_message(chat_id, f"Order Smali Patcher #{oid} ditolak admin.")
         return bot.edit_message_caption(f"Order Smali #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
     reward_referrer(uid, amt)
-    ok, code = trigger_gh_smali(oid, chat_id, jar_source, api, patches)
-    if ok:
-        db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
-        db.commit()
+    ok, state = start_smali_order(oid)
+    if ok and state == "quota_hold":
+        bot.send_message(
+            chat_id,
+            f"✅ Pembayaran Order Smali Patcher *#{oid}* diverifikasi! Order menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+            parse_mode="Markdown",
+        )
+        bot.edit_message_caption(f"Order Smali #{oid} APPROVED (QUOTA HOLD).", c.message.chat.id, c.message.message_id)
+    elif ok:
         bot.send_message(
             chat_id,
             f"✅ Pembayaran Order Smali Patcher *#{oid}* diverifikasi! Proses patch berjalan di GitHub Actions (±1–2 menit). Modul ZIP akan dikirim otomatis ke sini.",
@@ -1485,8 +1725,8 @@ def smali_admin_action(c):
         )
         bot.edit_message_caption(f"Order Smali #{oid} APPROVED & PATCHING...", c.message.chat.id, c.message.message_id)
     else:
-        bot.send_message(ADMIN_ID, f"Gagal trigger Smali Order #{oid} (HTTP {code}).")
-        bot.answer_callback_query(c.id, f"Gagal trigger GitHub (HTTP {code}).", show_alert=True)
+        bot.send_message(ADMIN_ID, f"Gagal trigger Smali Order #{oid} ({state}).")
+        bot.answer_callback_query(c.id, f"Gagal trigger GitHub ({state}).", show_alert=True)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("expart:"))
@@ -2192,7 +2432,14 @@ def admin_action(c):
 
     reward_referrer(uid, amt)
     _, state = enqueue_build(oid)
-    if state.startswith("queued:"):
+    if state == "quota_hold":
+        bot.send_message(
+            chat_id,
+            f"Pembayaran Order *#{oid}* diverifikasi! Order menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+            parse_mode="Markdown",
+        )
+        bot.edit_message_caption(f"Order #{oid} APPROVED (QUOTA HOLD).", c.message.chat.id, c.message.message_id)
+    elif state.startswith("queued:"):
         pos = state.split(":")[1]
         bot.send_message(
             chat_id,
