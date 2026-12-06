@@ -74,6 +74,8 @@ jobs:
 
           # Enable FinaSU built-in + fast ThinLTO + clean brand
           scripts/config --file out/.config \
+            -e KALLSYMS \
+            -e KALLSYMS_ALL \
             -e KSU \
             -e KSU_HOOK_TRACEPOINT \
             -e KSU_DYNAMIC_MANAGER \

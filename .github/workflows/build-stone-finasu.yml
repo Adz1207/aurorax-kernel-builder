@@ -1,0 +1,133 @@
+name: Build Vertex-Awakened FinaSU (stone / moonstone 5.4)
+
+on:
+  push:
+    paths:
+      - ".github/workflows/build-stone-finasu.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Vertex-Awakened Kernel (mayuresh2543/kernel_xiaomi_stone)
+        uses: actions/checkout@v4
+        with:
+          repository: mayuresh2543/kernel_xiaomi_stone
+          ref: "17"
+          fetch-depth: 1
+
+      - name: Install Dependencies & ZyC Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
+            libssl-dev libelf-dev lz4 python2 python3 zip jq git
+          mkdir -p $HOME/clang
+          URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases/latest | jq -r '.assets[0].browser_download_url')
+          curl -fL "$URL" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C $HOME/clang
+          rm -f clang.tar.gz
+
+      - name: Integrate LyraVoid/FinaSU Built-in
+        run: |
+          rm -f localversion*
+          printf '' > .scmversion
+          curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/main/kernel/setup.sh" | bash -s main
+
+      - name: Configure & Compile Vertex-Awakened + FinaSU
+        run: |
+          export PATH="$HOME/clang/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER="AuroraX"
+          export KBUILD_BUILD_HOST="Vertex-FinaSU"
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+
+          make -j$(nproc) $MAKE_ARGS stone_defconfig
+          ./scripts/config --file out/.config \
+            --set-str LOCALVERSION "-Vertex-Awakened-FinaSU" \
+            --disable LOCALVERSION_AUTO \
+            --enable KALLSYMS \
+            --enable KALLSYMS_ALL \
+            --enable OVERLAY_FS \
+            --enable KPROBES \
+            --enable EXT4_FS \
+            --enable KSU \
+            --enable KSU_HOOK_TRACEPOINT \
+            --enable KSU_DYNAMIC_MANAGER
+          make -j$(nproc) $MAKE_ARGS olddefconfig
+
+          echo "=== Verifikasi Config ==="
+          grep -E "^CONFIG_(LOCALVERSION|KSU|KALLSYMS|OVERLAY_FS|KPROBES)" out/.config || true
+          grep -qx "CONFIG_KALLSYMS_ALL=y" out/.config || { echo "GAGAL: CONFIG_KALLSYMS_ALL tidak aktif!"; exit 1; }
+          grep -qx "CONFIG_KSU=y" out/.config || { echo "GAGAL: CONFIG_KSU tidak aktif!"; exit 1; }
+
+          make -j$(nproc) $MAKE_ARGS Image
+          test -f out/arch/arm64/boot/Image
+
+      - name: Package AnyKernel3 & Deliver to Admin Telegram
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          cp out/arch/arm64/boot/Image AnyKernel3/Image
+          cat << 'EOF' > AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=Vertex-Awakened-FinaSU (stone/moonstone 5.4)
+          do.devicecheck=1
+          device.name1=moonstone
+          device.name2=sunstone
+          device.name3=gemstone
+          device.name4=stone
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          supported.versions=
+          supported.patchlevels=
+          '; }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          EOF
+          OUTZIP="Vertex-Awakened-FinaSU-stone-$(date +%Y%m%d-%H%M).zip"
+          (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
+          ls -lh "$OUTZIP"
+          echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
+
+          if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
+            CAP=$(printf '✅ Build Vertex-Awakened + FinaSU Built-in (stone/moonstone 5.4.305) SELESAI!\nFile: %s\n\nFlash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher. Selalu backup boot.img asli sebelum flash.' "$OUTZIP")
+            curl -fsS -F "chat_id=${ADMIN_CHAT_ID}" \
+              -F "document=@${OUTZIP}" \
+              -F "caption=${CAP}" \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
+          fi
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.OUTZIP }}
+          path: ${{ env.OUTZIP }}
+
+      - name: Notify Admin on Failure
+        if: failure()
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+        run: |
+          if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
+            MSG=$(printf '❌ Build Vertex-Awakened-FinaSU (stone) GAGAL.\nLog: %s/%s/actions/runs/%s' \
+              "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${ADMIN_CHAT_ID}" \
+              --data-urlencode "text=$MSG" >/dev/null
+          fi
