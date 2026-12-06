@@ -124,7 +124,11 @@ jobs:
       - name: Configure Kernel
         run: |
           export PATH="$HOME/clang/bin:$PATH"
-          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 "${{ github.event.inputs.defconfig }}"
+          if [ "${{ github.event.inputs.defconfig }}" = "vendor/holi-qgki_defconfig" ] && [ -f arch/arm64/configs/vendor/ext_config/moto-holi-fogos.config ]; then
+            make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/holi-qgki_defconfig vendor/ext_config/moto-holi-fogos.config
+          else
+            make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 "${{ github.event.inputs.defconfig }}"
+          fi
           ./scripts/config --file out/.config \
             --set-str LOCALVERSION "-${{ github.event.inputs.brand }}" \
             --disable LOCALVERSION_AUTO \

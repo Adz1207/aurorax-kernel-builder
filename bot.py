@@ -89,6 +89,7 @@ DEFAULT_CATALOG = [
     ("ginkgo", "Redmi Note 8 ( ginkgo )", "FlopKernel-Series/flop_trinket-mi_kernel", "floppy-unity", "ginkgo-stock_defconfig", "Image.gz"),
     ("joyeuse", "Redmi Note 9 Pro ( joyeuse )", "clarencelol/kernel_xiaomi_sm6250", "kinesis-v29", "vendor/atoll-perf_defconfig", "Image.gz"),
     ("moonstone", "POCO X5 5G ( moonstone )", "mayuresh2543/kernel_xiaomi_stone", "17", "stone_defconfig", "Image"),
+    ("fogos", "Moto G45 5G ( fogos )", "LineageOS/android_kernel_motorola_sm6375", "lineage-24.0", "vendor/holi-qgki_defconfig", "Image"),
 ]
 
 db = sqlite3.connect("orders.db", check_same_thread=False)
