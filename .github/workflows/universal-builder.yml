@@ -168,6 +168,8 @@ jobs:
             make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/sdm660-perf_defconfig vendor/X00TD.config
           elif [ "${{ github.event.inputs.defconfig }}" = "k85v1_64_k419_defconfig" ] && [ -f arch/arm64/configs/vendor/RM6785.config ]; then
             make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 k85v1_64_k419_defconfig vendor/RM6785.config
+          elif { [ "${{ github.event.inputs.defconfig }}" = "ginkgo-stock_defconfig" ] || [ "${{ github.event.inputs.defconfig }}" = "vendor/trinket-perf_defconfig" ]; } && [ -f arch/arm64/configs/vendor/ginkgo.config ]; then
+            make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/trinket-perf_defconfig vendor/xiaomi-trinket.config vendor/ginkgo.config
           else
             make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 "${{ github.event.inputs.defconfig }}"
           fi
@@ -191,7 +193,7 @@ jobs:
               --enable KPROBES \
               --enable EXT4_FS
           fi
-          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+          yes "" | make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig || make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
           echo "=== Verifikasi Config ==="
           grep -E "CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_OVERLAY_FS" out/.config
           grep -qx "CONFIG_KALLSYMS_ALL=y" out/.config || { echo "GAGAL: CONFIG_KALLSYMS_ALL tidak aktif!"; exit 1; }
