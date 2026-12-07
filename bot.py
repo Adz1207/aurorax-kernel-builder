@@ -35,6 +35,7 @@ PRICE_CUSTOM_BRAND = 25000
 PRICE_SAMSUNG_AURORA = 25000
 PRICE_SAMSUNG_CUSTOM = 35000
 PRICE_EXTRACT = 5000
+PRICE_EXTRACT_BUNDLE_ADD = 2000
 PRICE_GKI_BRAND = 5000
 PRICE_SMALI = 15000
 PRICE_SMALI_DEODEX = 20000
@@ -702,64 +703,89 @@ def send_large_via_telethon(chat_id: int, file_path: str, caption: str):
 
 def run_fcetool_job(oid: str):
     row = db.execute(
-        "SELECT chat_id, part_name, rom_url FROM extract_orders WHERE order_id=?",
+        "SELECT user_id, chat_id, part_name, rom_url FROM extract_orders WHERE order_id=?",
         (oid,),
     ).fetchone()
     if not row:
         return
-    chat_id, part_name, rom_url = row
+    uid, chat_id, part_name, rom_url = row
+    parts = [p.strip() for p in part_name.split(",") if p.strip()]
     tmp_dir = tempfile.mkdtemp(prefix=f"fce_{oid}_")
+    t0 = time.time()
     try:
-        bot.send_message(chat_id, f"Order *#{oid}*: sedang mengekstrak `{part_name}` dari link ROM...", parse_mode="Markdown")
+        bot.send_message(chat_id, f"Order *#{oid}*: sedang mengekstrak `{', '.join(parts)}` dari link ROM...", parse_mode="Markdown")
         fcetool_bin = shutil.which("fcetool") or "/opt/aurorax-kernel-bot/venv/bin/fcetool"
-        with fce_lock:
-            proc = subprocess.run(
-                [fcetool_bin, rom_url, part_name, tmp_dir],
-                capture_output=True,
-                text=True,
-                timeout=180,
-            )
-        found = [
-            f for f in glob.glob(os.path.join(tmp_dir, "**", "*"), recursive=True)
-            if os.path.isfile(f) and os.path.getsize(f) > 0
-        ]
-        if proc.returncode != 0 or not found:
-            err = (proc.stderr or proc.stdout or "File tidak ditemukan di dalam ZIP ROM.").strip()[-300:]
+        extracted_files = []
+        missing_parts = []
+        last_err = ""
+        for p_item in parts:
+            sub_dir = os.path.join(tmp_dir, p_item.replace(".", "_"))
+            os.makedirs(sub_dir, exist_ok=True)
+            with fce_lock:
+                proc = subprocess.run(
+                    [fcetool_bin, rom_url, p_item, sub_dir],
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+            found = [
+                f for f in glob.glob(os.path.join(sub_dir, "**", "*"), recursive=True)
+                if os.path.isfile(f) and os.path.getsize(f) > 0
+            ]
+            if proc.returncode == 0 and found:
+                extracted_files.append((p_item, found[0]))
+            else:
+                missing_parts.append(p_item)
+                last_err = (proc.stderr or proc.stdout or "File tidak ditemukan.").strip()[-240:]
+
+        if not extracted_files:
             db.execute("UPDATE extract_orders SET status='failed' WHERE order_id=?", (oid,))
             db.commit()
             bot.send_message(
                 chat_id,
-                f"Gagal mengekstrak `{part_name}` (Order #{oid}). Pastikan link adalah *Recovery/OTA ROM `.zip`* direct link (bukan `.tgz` / `.tar.md5`).\n`{err}`",
+                f"Gagal mengekstrak `{part_name}` (Order #{oid}). Pastikan link adalah *Recovery/OTA ROM `.zip`* direct link (bukan `.tgz` / `.tar.md5`).\n`{last_err}`",
                 parse_mode="Markdown",
             )
-            bot.send_message(ADMIN_ID, f"[EXTRACT GAGAL] Order #{oid} ({part_name})\nError: {err}")
+            kb = InlineKeyboardMarkup()
+            kb.add(InlineKeyboardButton("💸 Refund Otomatis ke Wallet User", callback_data=f"refund:extract:{oid}"))
+            bot.send_message(ADMIN_ID, f"[EXTRACT GAGAL] Order #{oid} ({part_name})\nError: {last_err}", reply_markup=kb)
             return
 
-        out_file = found[0]
-        fsize = os.path.getsize(out_file)
-        caption = f"Order #{oid} SELESAI! File: {part_name} ({fsize/1024/1024:.2f} MB)"
-        if fsize <= 49 * 1024 * 1024:
-            with open(out_file, "rb") as fp:
-                bot.send_document(chat_id, fp, caption=caption, visible_file_name=part_name)
-        else:
-            send_large_via_telethon(chat_id, out_file, caption)
-
-        if part_name == "boot.img":
-            try:
+        total_mb = 0.0
+        for p_item, out_file in extracted_files:
+            fsize = os.path.getsize(out_file)
+            total_mb += fsize / 1024 / 1024
+            caption = f"Order #{oid} SELESAI! File: {p_item} ({fsize/1024/1024:.2f} MB)"
+            if fsize <= 49 * 1024 * 1024:
                 with open(out_file, "rb") as fp:
-                    scan = inspect_boot_bytes(fp.read(25165824))
-                if scan.get("ok"):
-                    bot.send_message(chat_id, format_scan_report(scan), parse_mode="Markdown")
-            except Exception:
-                pass
+                    sent = bot.send_document(chat_id, fp, caption=caption, visible_file_name=p_item)
+                if sent and sent.document and len(extracted_files) == 1:
+                    db.execute("INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)", (oid, uid, sent.document.file_id, p_item))
+                    db.commit()
+            else:
+                send_large_via_telethon(chat_id, out_file, caption)
 
+            if p_item == "boot.img":
+                try:
+                    with open(out_file, "rb") as fp:
+                        scan = inspect_boot_bytes(fp.read(25165824))
+                    if scan.get("ok"):
+                        bot.send_message(chat_id, format_scan_report(scan), parse_mode="Markdown")
+                except Exception:
+                    pass
+
+        if missing_parts:
+            bot.send_message(chat_id, f"ℹ️ Catatan Order #{oid}: partisi `{', '.join(missing_parts)}` tidak tersedia di dalam ROM tersebut.", parse_mode="Markdown")
+
+        dur = int(time.time() - t0)
         db.execute("UPDATE extract_orders SET status='done' WHERE order_id=?", (oid,))
         db.commit()
+        ok_names = ", ".join(p for p, _ in extracted_files)
         bot.send_message(
             ADMIN_ID,
-            f"✅ Extract SUKSES & terkirim!\nOrder: #{oid}\nPartisi: {part_name} ({fsize/1024/1024:.2f} MB)\nChat ID: {chat_id}",
+            f"✅ Extract SUKSES & terkirim!\nOrder: #{oid}\nPartisi: {ok_names} ({total_mb:.2f} MB | {dur}d)\nChat ID: {chat_id}",
         )
-        post_channel_testi("✅ ORDER SELESAI & TERKIRIM!", oid, uid, f"Extract Partisi ROM (`{part_name}`)", "Sukses 100% & terkirim otomatis ke pemesan ⚡")
+        post_channel_testi("✅ ORDER SELESAI & TERKIRIM!", oid, uid, f"Extract Partisi ROM (`{ok_names}`)", f"Sukses 100% dalam {dur} detik ⚡")
     except subprocess.TimeoutExpired:
         db.execute("UPDATE extract_orders SET status='failed' WHERE order_id=?", (oid,))
         db.commit()
@@ -2439,6 +2465,7 @@ def ask_extract_part(chat_id: int, msg_id: int = None):
         InlineKeyboardButton("vbmeta_system.img", callback_data="expart:vbmeta_system.img"),
     )
     kb.add(InlineKeyboardButton("vbmeta_vendor.img", callback_data="expart:vbmeta_vendor.img"))
+    kb.add(InlineKeyboardButton(f"📦 Bundle 2–3 Partisi Sekaligus - Rp{PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD:,}", callback_data="exbundle:open"))
     kb.add(InlineKeyboardButton("🗜️ Extract .lz4 → .img (Samsung — Gratis)", callback_data="tool:extractlz4"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = (
@@ -2887,13 +2914,95 @@ def cb_expart(c):
     part = c.data.split(":", 1)[1]
     if part not in ALLOWED_PARTS:
         return
-    user_state[c.from_user.id] = {"step": "wait_extract_url", "part_name": part}
+    user_state[c.from_user.id] = {"step": "wait_extract_url", "part_name": part, "extract_price": PRICE_EXTRACT}
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:extract"))
     bot.edit_message_text(
         f"Partisi dipilih: *`{part}`* (`Rp{PRICE_EXTRACT:,}`)\n\n"
         "Sekarang kirim *direct link Recovery / OTA ROM `.zip`* (harus link langsung ke file `.zip`, bukan `.tgz` / halaman web).\n"
         "Contoh: `https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/.../miui_...zip`",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+def ask_extract_bundle(chat_id: int, msg_id: int, selected: list):
+    bprice = PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⚡ Preset: boot.img + vbmeta.img", callback_data="exbpreset:boot.img,vbmeta.img"))
+    kb.add(InlineKeyboardButton("⚡ Preset: init_boot.img + vbmeta.img", callback_data="exbpreset:init_boot.img,vbmeta.img"))
+    kb.add(InlineKeyboardButton("⚡ Preset: boot.img + dtbo.img + vbmeta.img", callback_data="exbpreset:boot.img,dtbo.img,vbmeta.img"))
+    for i in range(0, len(ALLOWED_PARTS), 2):
+        row = []
+        for p in ALLOWED_PARTS[i : i + 2]:
+            mark = "✅" if p in selected else "⬜"
+            row.append(InlineKeyboardButton(f"{mark} {p}", callback_data=f"exbtog:{p}"))
+        kb.row(*row)
+    kb.add(InlineKeyboardButton(f"🚀 Lanjut Kirim Link ({len(selected)} Partisi — Rp{bprice:,})", callback_data="exbgo:next"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:extract"))
+    sel_txt = ", ".join(f"`{p}`" for p in selected) if selected else "_(belum dipilih)_"
+    bot.edit_message_text(
+        f"📦 *Bundle 2–3 Partisi Sekaligus* (`Rp{bprice:,}` — hemat hingga Rp8.000!)\n\n"
+        f"• Dipilih ({len(selected)}/3): {sel_txt}\n\n"
+        "Klik *Preset Cepat* di atas atau centang *2–3 partisi* yang diinginkan lalu klik *Lanjut Kirim Link*:",
+        chat_id,
+        msg_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "exbundle:open")
+def cb_exbundle_open(c):
+    uid = c.from_user.id
+    user_state[uid] = {"step": "extract_bundle_pick", "bundle_parts": ["boot.img", "vbmeta.img"]}
+    bot.answer_callback_query(c.id)
+    ask_extract_bundle(c.message.chat.id, c.message.message_id, user_state[uid]["bundle_parts"])
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("exbtog:"))
+def cb_exbundle_toggle(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "extract_bundle_pick":
+        return bot.answer_callback_query(c.id, "Sesi habis, buka menu Extract lagi.")
+    p = c.data.split(":", 1)[1]
+    if p not in ALLOWED_PARTS:
+        return
+    sel = st.setdefault("bundle_parts", [])
+    if p in sel:
+        sel.remove(p)
+    else:
+        if len(sel) >= 3:
+            return bot.answer_callback_query(c.id, "Maksimal 3 partisi per bundle!", show_alert=True)
+        sel.append(p)
+    bot.answer_callback_query(c.id)
+    ask_extract_bundle(c.message.chat.id, c.message.message_id, sel)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("exbpreset:") or c.data == "exbgo:next")
+def cb_exbundle_go(c):
+    uid = c.from_user.id
+    if c.data.startswith("exbpreset:"):
+        sel = [p for p in c.data.split(":", 1)[1].split(",") if p in ALLOWED_PARTS]
+    else:
+        st = user_state.get(uid)
+        if not st or st.get("step") != "extract_bundle_pick":
+            return bot.answer_callback_query(c.id, "Sesi habis, buka menu Extract lagi.")
+        sel = st.get("bundle_parts") or []
+    if len(sel) < 2 or len(sel) > 3:
+        return bot.answer_callback_query(c.id, "Pilih 2 sampai 3 partisi untuk Bundle!", show_alert=True)
+    bprice = PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD
+    parts_csv = ",".join(sel)
+    user_state[uid] = {"step": "wait_extract_url", "part_name": parts_csv, "extract_price": bprice}
+    bot.answer_callback_query(c.id)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="exbundle:open"))
+    bot.edit_message_text(
+        f"📦 *Bundle Dipilih:* `{', '.join(sel)}` (`Rp{bprice:,}`)\n\n"
+        "Sekarang kirim *direct link Recovery / OTA ROM `.zip`* (harus link langsung ke file `.zip`, bukan `.tgz` / halaman web):",
         c.message.chat.id,
         c.message.message_id,
         parse_mode="Markdown",
@@ -3516,8 +3625,9 @@ def handle_text(msg):
         if not is_safe_public_url(txt):
             return bot.reply_to(msg, "Link tidak valid. Kirim direct link HTTP/HTTPS file ROM `.zip`.", parse_mode="Markdown")
         part_name = st["part_name"]
+        base_ex = st.get("extract_price", PRICE_EXTRACT)
         oid = f"EX{int(time.time()) % 100000}"
-        amt = with_unique_code(PRICE_EXTRACT)
+        amt = with_unique_code(base_ex)
         db.execute(
             "INSERT INTO extract_orders VALUES (?,?,?,?,?,?,?)",
             (oid, uid, msg.chat.id, part_name, txt, amt, "waiting_payment"),
