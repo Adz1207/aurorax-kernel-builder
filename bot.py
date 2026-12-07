@@ -60,10 +60,22 @@ ALLOWED_PARTS = (
     "boot.img",
     "init_boot.img",
     "vendor_boot.img",
+    "vendor_kernel_boot.img",
     "dtbo.img",
-    "vbmeta.img",
     "recovery.img",
+    "vbmeta.img",
+    "vbmeta_system.img",
+    "vbmeta_vendor.img",
 )
+EXTRACT_MAX_PARTS = 5
+
+
+def calc_extract_price(count: int) -> int:
+    if count <= 1:
+        return PRICE_EXTRACT
+    if count <= 3:
+        return PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD
+    return PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD + (count - 3) * 1000
 SMALI_PATCHES = [
     ("mock-hide", "Mock Location (Hide)"),
     ("mock-permission", "Mock App (No Dev Opt)"),
@@ -249,6 +261,7 @@ bot = telebot.TeleBot(BOT_TOKEN)
 user_state = {}
 pending_candidates = {}
 fce_lock = threading.Lock()
+lz4_lock = threading.Lock()
 
 
 def decompress_lz4_block(blk: bytes, history: bytearray) -> bytes:
@@ -332,6 +345,31 @@ def decompress_lz4_frame_file(in_path: str, out_path: str):
                 history.extend(chunk)
                 if len(history) > 65536:
                     del history[:-65536]
+
+
+def classify_extracted_img(out_name: str, head24: bytes):
+    """Deteksi tipe file .img hasil extract .lz4 Samsung + auto-scan jika boot.img berisi kernel."""
+    low = out_name.lower()
+    if head24[:8] == b"ANDROID!":
+        res = inspect_boot_bytes(head24)
+        if res.get("ok"):
+            return "boot_kernel", res, None
+        if "init_boot" in low:
+            return (
+                "init_boot",
+                None,
+                "📦 *Tipe File:* `Android Init Boot / Ramdisk` (tanpa kernel — normal untuk Android 13+, digunakan untuk patch Magisk / APatch / KernelSU).",
+            )
+        if "recovery" in low:
+            return "recovery", None, "🛠️ *Tipe File:* `Android Recovery Image` (partisi recovery)."
+        return "android_img", None, "📦 *Tipe File:* `Android Boot/Ramdisk Image` (header `ANDROID!`, tanpa kernel image di dalamnya)."
+    if head24[:8] == b"VNDRBOOT":
+        return "vendor_boot", None, "📦 *Tipe File:* `Vendor Boot Image` (`VNDRBOOT` — ramdisk vendor & DTB)."
+    if head24[:4] == b"AVB0" or "vbmeta" in low:
+        return "vbmeta", None, "🛡️ *Tipe File:* `Android Verified Boot Metadata` (`AVB0` — untuk disable verity/verification saat flash)."
+    if head24[:4] == b"\xd7\xb7\xab\x1e" or "dtbo" in low:
+        return "dtbo", None, "🧩 *Tipe File:* `Device Tree Blob Overlay` (`DTBO`)."
+    return "raw_img", None, "📄 *Tipe File:* `Raw Partition Image (.img)`."
 
 
 def decompress_lz4_legacy(data: bytes) -> bytes:
@@ -698,6 +736,201 @@ def send_large_via_telethon(chat_id: int, file_path: str, caption: str):
     asyncio.run(_send())
 
 
+def _pb_read_varint(buf: bytes, pos: int):
+    val = 0
+    shift = 0
+    blen = len(buf)
+    while pos < blen:
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+        if shift > 63:
+            break
+    return val, pos
+
+
+def _pb_parse_payload_partitions(manifest: bytes) -> set:
+    parts = set()
+    pos = 0
+    mlen = len(manifest)
+    while pos < mlen:
+        tag, pos = _pb_read_varint(manifest, pos)
+        field_num = tag >> 3
+        wire_type = tag & 7
+        if wire_type == 0:
+            _, pos = _pb_read_varint(manifest, pos)
+        elif wire_type == 1:
+            pos += 8
+        elif wire_type == 2:
+            ln, pos = _pb_read_varint(manifest, pos)
+            end = pos + ln
+            if end > mlen:
+                break
+            if field_num == 13:  # DeltaArchiveManifest.partitions (PartitionUpdate)
+                sub = manifest[pos:end]
+                sp = 0
+                slen = len(sub)
+                while sp < slen:
+                    stag, sp = _pb_read_varint(sub, sp)
+                    sfn = stag >> 3
+                    swt = stag & 7
+                    if swt == 0:
+                        _, sp = _pb_read_varint(sub, sp)
+                    elif swt == 1:
+                        sp += 8
+                    elif swt == 2:
+                        sln, sp = _pb_read_varint(sub, sp)
+                        send = sp + sln
+                        if send > slen:
+                            break
+                        if sfn == 1:  # PartitionUpdate.partition_name
+                            pname = sub[sp:send].decode("utf-8", errors="ignore").strip()
+                            if pname:
+                                parts.add(pname if pname.endswith(".img") else f"{pname}.img")
+                            break
+                        sp = send
+                    elif swt == 5:
+                        sp += 4
+                    else:
+                        break
+            pos = end
+        elif wire_type == 5:
+            pos += 4
+        else:
+            break
+    return parts
+
+
+def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
+    """Validasi cepat via HTTP Range: cek apakah link valid .zip & partisi tersedia di payload.bin / ZIP."""
+    fallback = {"ok": True, "checked": False, "valid_parts": list(wanted_parts), "missing_parts": [], "available_sample": []}
+    try:
+        r0 = requests.get(url, headers={"Range": "bytes=0-3"}, timeout=12, allow_redirects=True)
+        if r0.status_code >= 400:
+            return {"ok": False, "error": f"Link tidak dapat diakses (HTTP {r0.status_code})."}
+        head = r0.content[:4]
+        if head not in (b"PK\x03\x04", b"PK\x05\x06"):
+            low = head.lower()
+            if low.startswith(b"<") or b"htm" in r0.headers.get("Content-Type", "").lower():
+                return {"ok": False, "error": "Link mengarah ke halaman web (HTML), bukan direct link file `.zip`."}
+            if head[:2] == b"\x1f\x8b":
+                return {"ok": False, "error": "File adalah Fastboot ROM (`.tgz`/`.gz`), bukan Recovery/OTA ROM `.zip`."}
+            return {"ok": False, "error": "File pada link tersebut bukan arsip `.zip` yang valid."}
+        cr = r0.headers.get("Content-Range", "")
+        m_cr = re.search(r"/(\d+)$", cr)
+        if r0.status_code != 206 or not m_cr:
+            return fallback
+        total_size = int(m_cr.group(1))
+        if total_size < 64:
+            return {"ok": False, "error": "Ukuran file `.zip` terlalu kecil / rusak."}
+
+        tail_sz = min(total_size, 262144)
+        tail_start = total_size - tail_sz
+        rt = requests.get(url, headers={"Range": f"bytes={tail_start}-{total_size - 1}"}, timeout=15, allow_redirects=True)
+        if rt.status_code not in (200, 206):
+            return fallback
+        tail = rt.content
+        eocd_pos = tail.rfind(b"PK\x05\x06")
+        if eocd_pos < 0 or eocd_pos + 22 > len(tail):
+            return fallback
+        cd_size, cd_offset = struct.unpack_from("<II", tail, eocd_pos + 12)
+        if cd_offset == 0xFFFFFFFF or cd_size == 0xFFFFFFFF:
+            loc_pos = tail.rfind(b"PK\x06\x07", 0, eocd_pos)
+            if loc_pos >= 0 and loc_pos + 20 <= len(tail):
+                z64_off = struct.unpack_from("<Q", tail, loc_pos + 8)[0]
+                if z64_off >= tail_start and (z64_off - tail_start) + 56 <= len(tail):
+                    rel = z64_off - tail_start
+                    if tail[rel : rel + 4] == b"PK\x06\x06":
+                        cd_size, cd_offset = struct.unpack_from("<QQ", tail, rel + 40)
+                else:
+                    rz64 = requests.get(url, headers={"Range": f"bytes={z64_off}-{z64_off + 55}"}, timeout=12, allow_redirects=True)
+                    if rz64.status_code in (200, 206) and rz64.content[:4] == b"PK\x06\x06" and len(rz64.content) >= 56:
+                        cd_size, cd_offset = struct.unpack_from("<QQ", rz64.content, 40)
+        if cd_size == 0 or cd_size > 2 * 1024 * 1024:
+            return fallback
+        if cd_offset >= tail_start and (cd_offset - tail_start) + cd_size <= len(tail):
+            cd_data = tail[cd_offset - tail_start : cd_offset - tail_start + cd_size]
+        else:
+            rcd = requests.get(url, headers={"Range": f"bytes={cd_offset}-{cd_offset + cd_size - 1}"}, timeout=15, allow_redirects=True)
+            if rcd.status_code not in (200, 206):
+                return fallback
+            cd_data = rcd.content
+
+        entries = {}
+        pos = 0
+        clen = len(cd_data)
+        while pos + 46 <= clen:
+            if cd_data[pos : pos + 4] != b"PK\x01\x02":
+                break
+            comp_method = struct.unpack_from("<H", cd_data, pos + 10)[0]
+            fn_len, ex_len, cm_len = struct.unpack_from("<HHH", cd_data, pos + 28)
+            loc_off = struct.unpack_from("<I", cd_data, pos + 42)[0]
+            fn_start = pos + 46
+            ex_start = fn_start + fn_len
+            if ex_start + ex_len > clen:
+                break
+            fname = cd_data[fn_start:ex_start].decode("utf-8", errors="ignore")
+            if loc_off == 0xFFFFFFFF:
+                ep = ex_start
+                ex_end = ex_start + ex_len
+                while ep + 4 <= ex_end:
+                    hid, hsz = struct.unpack_from("<HH", cd_data, ep)
+                    ep += 4
+                    if hid == 0x0001 and ep + hsz <= ex_end:
+                        # ZIP64 extra field: uncomp_sz, comp_sz, local_hdr_offset
+                        vals = []
+                        for off_i in range(0, hsz, 8):
+                            if off_i + 8 <= hsz:
+                                vals.append(struct.unpack_from("<Q", cd_data, ep + off_i)[0])
+                        if vals:
+                            loc_off = vals[-1]
+                        break
+                    ep += hsz
+            entries[fname] = (comp_method, loc_off)
+            pos = ex_start + ex_len + cm_len
+
+        available = set()
+        payload_entry = None
+        for k, v in entries.items():
+            base = k.rsplit("/", 1)[-1].lower()
+            if base == "payload.bin":
+                payload_entry = v
+            elif base.endswith(".img"):
+                available.add(base)
+
+        if payload_entry is not None and payload_entry[0] == 0:
+            loc_off = payload_entry[1]
+            rlh = requests.get(url, headers={"Range": f"bytes={loc_off}-{loc_off + 511}"}, timeout=15, allow_redirects=True)
+            if rlh.status_code in (200, 206) and rlh.content[:4] == b"PK\x03\x04" and len(rlh.content) >= 30:
+                lfn, lex = struct.unpack_from("<HH", rlh.content, 26)
+                p_start = loc_off + 30 + lfn + lex
+                rp_hdr = requests.get(url, headers={"Range": f"bytes={p_start}-{p_start + 23}"}, timeout=12, allow_redirects=True)
+                if rp_hdr.status_code in (200, 206) and rp_hdr.content[:4] == b"CrAU" and len(rp_hdr.content) >= 24:
+                    manifest_sz = struct.unpack_from(">Q", rp_hdr.content, 12)[0]
+                    if 0 < manifest_sz <= 2 * 1024 * 1024:
+                        rm = requests.get(url, headers={"Range": f"bytes={p_start + 24}-{p_start + 24 + manifest_sz - 1}"}, timeout=18, allow_redirects=True)
+                        if rm.status_code in (200, 206):
+                            available.update(_pb_parse_payload_partitions(rm.content))
+
+        if not available:
+            return fallback
+
+        valid = [p for p in wanted_parts if p.lower() in available]
+        missing = [p for p in wanted_parts if p.lower() not in available]
+        return {
+            "ok": True,
+            "checked": True,
+            "valid_parts": valid,
+            "missing_parts": missing,
+            "available_sample": sorted(p for p in available if p in ALLOWED_PARTS) or sorted(available)[:12],
+        }
+    except Exception:
+        return fallback
+
+
 def run_fcetool_job(oid: str):
     row = db.execute(
         "SELECT user_id, chat_id, part_name, rom_url FROM extract_orders WHERE order_id=?",
@@ -748,28 +981,56 @@ def run_fcetool_job(oid: str):
             bot.send_message(ADMIN_ID, f"[EXTRACT GAGAL] Order #{oid} ({part_name})\nError: {last_err}", reply_markup=kb)
             return
 
+        boot_file_for_scan = None
         total_mb = 0.0
         for p_item, out_file in extracted_files:
+            total_mb += os.path.getsize(out_file) / 1024 / 1024
+            if p_item == "boot.img":
+                boot_file_for_scan = out_file
+
+        if len(extracted_files) == 1:
+            p_item, out_file = extracted_files[0]
             fsize = os.path.getsize(out_file)
-            total_mb += fsize / 1024 / 1024
             caption = f"Order #{oid} SELESAI! File: {p_item} ({fsize/1024/1024:.2f} MB)"
             if fsize <= 49 * 1024 * 1024:
                 with open(out_file, "rb") as fp:
                     sent = bot.send_document(chat_id, fp, caption=caption, visible_file_name=p_item)
-                if sent and sent.document and len(extracted_files) == 1:
+                if sent and sent.document:
                     db.execute("INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)", (oid, uid, sent.document.file_id, p_item))
                     db.commit()
             else:
                 send_large_via_telethon(chat_id, out_file, caption)
+        else:
+            zip_name = f"AuroraX-Extract-{oid}.zip"
+            zip_path = os.path.join(tmp_dir, zip_name)
+            part_lines = []
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                for p_item, out_file in extracted_files:
+                    sz_mb = os.path.getsize(out_file) / 1024 / 1024
+                    part_lines.append(f"• {p_item} ({sz_mb:.2f} MB)")
+                    zf.write(out_file, arcname=p_item)
+            zsize = os.path.getsize(zip_path)
+            caption = (
+                f"Order #{oid} SELESAI! (Paket {len(extracted_files)} Partisi — {zsize/1024/1024:.2f} MB)\n"
+                + "\n".join(part_lines)
+            )
+            if zsize <= 49 * 1024 * 1024:
+                with open(zip_path, "rb") as fp:
+                    sent = bot.send_document(chat_id, fp, caption=caption, visible_file_name=zip_name)
+                if sent and sent.document:
+                    db.execute("INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)", (oid, uid, sent.document.file_id, zip_name))
+                    db.commit()
+            else:
+                send_large_via_telethon(chat_id, zip_path, caption)
 
-            if p_item == "boot.img":
-                try:
-                    with open(out_file, "rb") as fp:
-                        scan = inspect_boot_bytes(fp.read(25165824))
-                    if scan.get("ok"):
-                        bot.send_message(chat_id, format_scan_report(scan), parse_mode="Markdown")
-                except Exception:
-                    pass
+        if boot_file_for_scan:
+            try:
+                with open(boot_file_for_scan, "rb") as fp:
+                    scan = inspect_boot_bytes(fp.read(25165824))
+                if scan.get("ok"):
+                    bot.send_message(chat_id, format_scan_report(scan), parse_mode="Markdown")
+            except Exception:
+                pass
 
         if missing_parts:
             bot.send_message(chat_id, f"ℹ️ Catatan Order #{oid}: partisi `{', '.join(missing_parts)}` tidak tersedia di dalam ROM tersebut.", parse_mode="Markdown")
@@ -2443,32 +2704,39 @@ def cb_merek(c):
     bot.answer_callback_query(c.id)
 
 
-def ask_extract_part(chat_id: int, msg_id: int = None):
+def ask_extract_part(chat_id: int, msg_id: int = None, selected: list = None):
+    if selected is None:
+        selected = ["boot.img"]
+    price = calc_extract_price(len(selected)) if selected else PRICE_EXTRACT
+    bprice = calc_extract_price(2)
     kb = InlineKeyboardMarkup()
-    kb.row(
-        InlineKeyboardButton("boot.img", callback_data="expart:boot.img"),
-        InlineKeyboardButton("init_boot.img", callback_data="expart:init_boot.img"),
-    )
-    kb.row(
-        InlineKeyboardButton("vendor_boot.img", callback_data="expart:vendor_boot.img"),
-        InlineKeyboardButton("dtbo.img", callback_data="expart:dtbo.img"),
-    )
-    kb.row(
-        InlineKeyboardButton("vbmeta.img", callback_data="expart:vbmeta.img"),
-        InlineKeyboardButton("recovery.img", callback_data="expart:recovery.img"),
-    )
-    kb.add(InlineKeyboardButton(f"📦 Bundle 2–3 Partisi Sekaligus - Rp{PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD:,}", callback_data="exbundle:open"))
+    kb.add(InlineKeyboardButton(f"⚡ Preset: boot.img + vbmeta.img (Rp{bprice:,})", callback_data="exbpreset:boot.img,vbmeta.img"))
+    kb.add(InlineKeyboardButton(f"⚡ Preset: init_boot.img + vbmeta.img (Rp{bprice:,})", callback_data="exbpreset:init_boot.img,vbmeta.img"))
+    kb.add(InlineKeyboardButton(f"⚡ Preset: boot + dtbo + vbmeta (Rp{bprice:,})", callback_data="exbpreset:boot.img,dtbo.img,vbmeta.img"))
+    for i in range(0, len(ALLOWED_PARTS), 2):
+        row = []
+        for p in ALLOWED_PARTS[i : i + 2]:
+            mark = "✅" if p in selected else "⬜"
+            row.append(InlineKeyboardButton(f"{mark} {p}", callback_data=f"exbtog:{p}"))
+        kb.row(*row)
+    if selected:
+        kb.add(InlineKeyboardButton(f"🚀 Lanjut Kirim Link ({len(selected)} Partisi — Rp{price:,})", callback_data="exbgo:next"))
+    else:
+        kb.add(InlineKeyboardButton("⚠️ Pilih minimal 1 partisi dulu", callback_data="exbgo:next"))
     kb.add(InlineKeyboardButton("🗜️ Extract .lz4 → .img (Samsung — Gratis)", callback_data="tool:extractlz4"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    sel_txt = ", ".join(f"`{p}`" for p in selected) if selected else "_(belum dipilih)_"
     text = (
-        f"📦 *Extract Partisi dari Link ROM `.zip`* (`Rp{PRICE_EXTRACT:,}`)\n"
+        f"📦 *Extract Partisi dari Link ROM `.zip`* (Multi-Select)\n"
         "_Mendukung Recovery/OTA ROM `.zip` & `payload.bin` (tanpa download ROM penuh)._\n\n"
-        "✅ *Sumber Link yang Support (Direct `.zip`):*\n"
-        "• *Xiaomi / POCO / Redmi:* ambil link *Recovery ROM* (`.zip`) di `xmfirmwareupdater.com` atau `mirom.ezbox.idv.tw`\n"
-        "• *OnePlus / Realme / Oppo:* ambil link OTA `.zip` lewat aplikasi *Oxygen Updater*\n"
-        "• *Custom ROM / Pixel / Nothing:* direct link `.zip` dari GitHub Releases / server resmi\n\n"
-        "❌ *Tidak Support:* Fastboot ROM (`.tgz`), firmware Odin Samsung (`AP_.tar.md5`), atau halaman web non-direct (MediaFire/TeraBox).\n\n"
-        "Pilih partisi yang ingin diambil:"
+        "💰 *Skema Harga:*\n"
+        f"• 1 Partisi: `Rp{PRICE_EXTRACT:,}` (kirim langsung `.img`)\n"
+        f"• 2–3 Partisi (Bundle): `Rp{bprice:,}` (disatukan jadi 1 file `.zip`)\n"
+        f"• 4–{EXTRACT_MAX_PARTS} Partisi: `+Rp1,000`/partisi tambahan (1 file `.zip`)\n\n"
+        f"📌 *Dipilih ({len(selected)}/{EXTRACT_MAX_PARTS}):* {sel_txt}\n\n"
+        "✅ *Sumber Support:* Direct link Recovery/OTA `.zip` (Xiaomi/POCO/Redmi, OnePlus/Realme/Oppo, Pixel/Custom ROM).\n"
+        "❌ *Tidak Support:* Fastboot `.tgz`, Odin Samsung `.tar.md5` (pakai `/lz4`), atau link non-direct.\n\n"
+        "Klik *Preset Cepat* atau centang partisi di bawah, lalu klik *Lanjut Kirim Link*:"
     )
     if msg_id:
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
@@ -2478,8 +2746,9 @@ def ask_extract_part(chat_id: int, msg_id: int = None):
 
 @bot.message_handler(commands=["extract"])
 def cmd_extract(msg):
-    user_state.pop(msg.from_user.id, None)
-    ask_extract_part(msg.chat.id)
+    uid = msg.from_user.id
+    user_state[uid] = {"step": "extract_bundle_pick", "bundle_parts": ["boot.img"]}
+    ask_extract_part(msg.chat.id, selected=user_state[uid]["bundle_parts"])
 
 
 @bot.message_handler(commands=["lz4"])
@@ -2487,14 +2756,16 @@ def cmd_lz4(msg):
     if msg.chat.type == "private" and not is_user_subscribed(msg.from_user.id):
         ftext, fkb = build_fsub_prompt()
         return bot.send_message(msg.chat.id, ftext, parse_mode="Markdown", reply_markup=fkb)
-    user_state[msg.from_user.id] = {"step": "wait_lz4_file"}
+    user_state[msg.from_user.id] = {"step": "wait_lz4_file", "lz4_count": 0}
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.reply_to(
         msg,
         "🗜️ *Extract `.lz4` → `.img` (Khusus Samsung — GRATIS)*\n\n"
-        "Kirim file `.lz4` dari firmware Samsung (contoh: `boot.img.lz4`, `init_boot.img.lz4`, `vbmeta.img.lz4`, maks 65 MB) langsung ke chat ini.\n"
-        "Bot akan otomatis meng-extract menjadi `.img` siap pakai + langsung mengecek status `boot.img`!",
+        "📤 *Dukungan Batch / Multi-File:*\n"
+        "Kirim *1 atau beberapa file `.lz4` sekaligus* dalam satu sesi (contoh: `boot.img.lz4`, `init_boot.img.lz4`, `vbmeta.img.lz4`, maks `65 MB`/file).\n"
+        "Bot akan memproses berurutan secara otomatis, langsung mengecek `boot.img` via `/cekboot`, dan memberi label tipe file untuk partisi lainnya.\n\n"
+        "💡 *Punya file `AP_...tar.md5` / `.tar`?* Ekstrak dulu dengan ZArchiver / 7-Zip untuk mengambil file `.lz4` di dalamnya sebelum dikirim ke sini.",
         parse_mode="Markdown",
         reply_markup=kb,
     )
@@ -2502,14 +2773,16 @@ def cmd_lz4(msg):
 
 @bot.callback_query_handler(func=lambda c: c.data == "tool:extractlz4")
 def cb_extractlz4(c):
-    user_state[c.from_user.id] = {"step": "wait_lz4_file"}
+    user_state[c.from_user.id] = {"step": "wait_lz4_file", "lz4_count": 0}
     bot.answer_callback_query(c.id)
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:extract"))
     bot.edit_message_text(
         "🗜️ *Extract `.lz4` → `.img` (Khusus Samsung — GRATIS)*\n\n"
-        "Kirim file `.lz4` dari firmware Samsung (contoh: `boot.img.lz4`, `init_boot.img.lz4`, `vbmeta.img.lz4`, maks 65 MB) langsung ke chat ini.\n"
-        "Bot akan otomatis meng-extract menjadi `.img` siap pakai + langsung mengecek status `boot.img`!",
+        "📤 *Dukungan Batch / Multi-File:*\n"
+        "Kirim *1 atau beberapa file `.lz4` sekaligus* dalam satu sesi (contoh: `boot.img.lz4`, `init_boot.img.lz4`, `vbmeta.img.lz4`, maks `65 MB`/file).\n"
+        "Bot akan memproses berurutan secara otomatis, langsung mengecek `boot.img` via `/cekboot`, dan memberi label tipe file untuk partisi lainnya.\n\n"
+        "💡 *Punya file `AP_...tar.md5` / `.tar`?* Ekstrak dulu dengan ZArchiver / 7-Zip untuk mengambil file `.lz4` di dalamnya sebelum dikirim ke sini.",
         c.message.chat.id,
         c.message.message_id,
         parse_mode="Markdown",
@@ -2519,8 +2792,10 @@ def cb_extractlz4(c):
 
 @bot.callback_query_handler(func=lambda c: c.data == "tool:extract")
 def cb_extract(c):
-    user_state.pop(c.from_user.id, None)
-    ask_extract_part(c.message.chat.id, c.message.message_id)
+    uid = c.from_user.id
+    user_state[uid] = {"step": "extract_bundle_pick", "bundle_parts": ["boot.img"]}
+    bot.answer_callback_query(c.id)
+    ask_extract_part(c.message.chat.id, c.message.message_id, user_state[uid]["bundle_parts"])
 
 
 def ask_smali_upload(chat_id: int, msg_id: int = None):
@@ -2921,29 +3196,7 @@ def cb_expart(c):
 
 
 def ask_extract_bundle(chat_id: int, msg_id: int, selected: list):
-    bprice = PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD
-    kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton("⚡ Preset: boot.img + vbmeta.img", callback_data="exbpreset:boot.img,vbmeta.img"))
-    kb.add(InlineKeyboardButton("⚡ Preset: init_boot.img + vbmeta.img", callback_data="exbpreset:init_boot.img,vbmeta.img"))
-    kb.add(InlineKeyboardButton("⚡ Preset: boot.img + dtbo.img + vbmeta.img", callback_data="exbpreset:boot.img,dtbo.img,vbmeta.img"))
-    for i in range(0, len(ALLOWED_PARTS), 2):
-        row = []
-        for p in ALLOWED_PARTS[i : i + 2]:
-            mark = "✅" if p in selected else "⬜"
-            row.append(InlineKeyboardButton(f"{mark} {p}", callback_data=f"exbtog:{p}"))
-        kb.row(*row)
-    kb.add(InlineKeyboardButton(f"🚀 Lanjut Kirim Link ({len(selected)} Partisi — Rp{bprice:,})", callback_data="exbgo:next"))
-    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:extract"))
-    sel_txt = ", ".join(f"`{p}`" for p in selected) if selected else "_(belum dipilih)_"
-    bot.edit_message_text(
-        f"📦 *Bundle 2–3 Partisi Sekaligus* (`Rp{bprice:,}` — hemat hingga Rp8.000!)\n\n"
-        f"• Dipilih ({len(selected)}/3): {sel_txt}\n\n"
-        "Klik *Preset Cepat* di atas atau centang *2–3 partisi* yang diinginkan lalu klik *Lanjut Kirim Link*:",
-        chat_id,
-        msg_id,
-        parse_mode="Markdown",
-        reply_markup=kb,
-    )
+    ask_extract_part(chat_id, msg_id, selected)
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "exbundle:open")
@@ -2951,7 +3204,7 @@ def cb_exbundle_open(c):
     uid = c.from_user.id
     user_state[uid] = {"step": "extract_bundle_pick", "bundle_parts": ["boot.img", "vbmeta.img"]}
     bot.answer_callback_query(c.id)
-    ask_extract_bundle(c.message.chat.id, c.message.message_id, user_state[uid]["bundle_parts"])
+    ask_extract_part(c.message.chat.id, c.message.message_id, user_state[uid]["bundle_parts"])
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("exbtog:"))
@@ -2959,7 +3212,8 @@ def cb_exbundle_toggle(c):
     uid = c.from_user.id
     st = user_state.get(uid)
     if not st or st.get("step") != "extract_bundle_pick":
-        return bot.answer_callback_query(c.id, "Sesi habis, buka menu Extract lagi.")
+        user_state[uid] = {"step": "extract_bundle_pick", "bundle_parts": ["boot.img"]}
+        st = user_state[uid]
     p = c.data.split(":", 1)[1]
     if p not in ALLOWED_PARTS:
         return
@@ -2967,11 +3221,11 @@ def cb_exbundle_toggle(c):
     if p in sel:
         sel.remove(p)
     else:
-        if len(sel) >= 3:
-            return bot.answer_callback_query(c.id, "Maksimal 3 partisi per bundle!", show_alert=True)
+        if len(sel) >= EXTRACT_MAX_PARTS:
+            return bot.answer_callback_query(c.id, f"Maksimal {EXTRACT_MAX_PARTS} partisi per order!", show_alert=True)
         sel.append(p)
     bot.answer_callback_query(c.id)
-    ask_extract_bundle(c.message.chat.id, c.message.message_id, sel)
+    ask_extract_part(c.message.chat.id, c.message.message_id, sel)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("exbpreset:") or c.data == "exbgo:next")
@@ -2984,17 +3238,19 @@ def cb_exbundle_go(c):
         if not st or st.get("step") != "extract_bundle_pick":
             return bot.answer_callback_query(c.id, "Sesi habis, buka menu Extract lagi.")
         sel = st.get("bundle_parts") or []
-    if len(sel) < 2 or len(sel) > 3:
-        return bot.answer_callback_query(c.id, "Pilih 2 sampai 3 partisi untuk Bundle!", show_alert=True)
-    bprice = PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD
+    if len(sel) < 1 or len(sel) > EXTRACT_MAX_PARTS:
+        return bot.answer_callback_query(c.id, f"Pilih 1 sampai {EXTRACT_MAX_PARTS} partisi dulu!", show_alert=True)
+    bprice = calc_extract_price(len(sel))
     parts_csv = ",".join(sel)
     user_state[uid] = {"step": "wait_extract_url", "part_name": parts_csv, "extract_price": bprice}
     bot.answer_callback_query(c.id)
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="exbundle:open"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:extract"))
+    pkg_note = "1 file `.zip` paket" if len(sel) > 1 else "file `.img` langsung"
     bot.edit_message_text(
-        f"📦 *Bundle Dipilih:* `{', '.join(sel)}` (`Rp{bprice:,}`)\n\n"
-        "Sekarang kirim *direct link Recovery / OTA ROM `.zip`* (harus link langsung ke file `.zip`, bukan `.tgz` / halaman web):",
+        f"📦 *Partisi Dipilih ({len(sel)}):* `{', '.join(sel)}`\n"
+        f"💰 *Tarif:* `Rp{bprice:,}` ({pkg_note})\n\n"
+        "Sekarang kirim *direct link Recovery / OTA ROM `.zip`* (bot akan validasi isi partisi terlebih dahulu sebelum bayar):",
         c.message.chat.id,
         c.message.message_id,
         parse_mode="Markdown",
@@ -3200,54 +3456,111 @@ def handle_document(msg):
         }
         return ask_smali_api(wait_m.chat.id, fsize / 1024 / 1024, wait_m.message_id)
 
+    if fname.endswith((".tar", ".tar.md5")):
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("🗜️ Siap Kirim File .lz4", callback_data="tool:extractlz4"))
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+        return bot.reply_to(
+            msg,
+            f"📦 *Terdeteksi Arsip Firmware Samsung (`{doc.file_name}`)*\n\n"
+            "File `.tar` / `.tar.md5` (seperti `AP_...` atau `BL_...`) masih membungkus file `.lz4` di dalamnya sehingga tidak bisa langsung diproses oleh `/lz4`.\n\n"
+            "🔧 *Cara Cepat (30 detik):*\n"
+            "1. Buka file `.tar` / `.tar.md5` pakai *ZArchiver* (HP) atau *7-Zip* (PC).\n"
+            "2. Ekstrak partisi `.lz4` yang dibutuhkan (misal `boot.img.lz4`, `init_boot.img.lz4`, `vbmeta.img.lz4`).\n"
+            "3. Kirim *1 atau beberapa file `.lz4`* tersebut langsung ke chat ini — bot otomatis extract berurutan + cek `boot.img`!",
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+
     if fname.endswith(".lz4") or (st and st.get("step") == "wait_lz4_file"):
         if not fname.endswith(".lz4"):
-            return bot.reply_to(msg, "File harus berekstensi `.lz4` (contoh: `boot.img.lz4`).", parse_mode="Markdown")
+            return bot.reply_to(
+                msg,
+                "File harus berekstensi `.lz4` (contoh: `boot.img.lz4`, `init_boot.img.lz4`, `vbmeta.img.lz4`).\n"
+                "Jika masih berbentuk `.tar` / `.tar.md5`, ekstrak dulu pakai ZArchiver / 7-Zip untuk mengambil file `.lz4`-nya.",
+                parse_mode="Markdown",
+            )
         if doc.file_size and doc.file_size > 65 * 1024 * 1024:
             return bot.reply_to(msg, "File `.lz4` terlalu besar (> 65 MB).", parse_mode="Markdown")
-        wait_m = bot.reply_to(msg, f"Meng-extract `{doc.file_name}` menjadi `.img`...", parse_mode="Markdown")
-        tmp_dir = tempfile.mkdtemp(prefix="lz4_")
-        in_p = os.path.join(tmp_dir, doc.file_name or "file.img.lz4")
-        out_name = (doc.file_name or "boot.img.lz4")[:-4]
-        if not out_name.endswith(".img"):
-            out_name += ".img"
-        out_p = os.path.join(tmp_dir, out_name)
-        try:
-            if doc.file_size and doc.file_size > 19 * 1024 * 1024:
-                raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=70 * 1024 * 1024)
-            else:
-                fi = bot.get_file(doc.file_id)
-                raw = bot.download_file(fi.file_path)
-            with open(in_p, "wb") as f:
-                f.write(raw)
-            decompress_lz4_frame_file(in_p, out_p)
-            fsize = os.path.getsize(out_p)
-            cap = f"✅ Extract `{doc.file_name}` selesai!\nFile: `{out_name}` ({fsize/1024/1024:.2f} MB)"
-            if fsize > 49 * 1024 * 1024:
-                send_large_via_telethon(msg.chat.id, out_p, cap)
-            else:
-                with open(out_p, "rb") as f:
-                    bot.send_document(msg.chat.id, f, caption=cap, parse_mode="Markdown")
-            # Auto-scan if it's an Android boot.img!
-            with open(out_p, "rb") as f:
-                head24 = f.read(25165824)
-            if head24[:8] == b"ANDROID!":
-                res = inspect_boot_bytes(head24)
+        wait_m = bot.reply_to(msg, f"⏳ Masuk antrean extract `{doc.file_name}` → `.img`...", parse_mode="Markdown")
+
+        def _process_lz4_one():
+            tmp_dir = tempfile.mkdtemp(prefix="lz4_")
+            orig_name = doc.file_name or "file.img.lz4"
+            in_p = os.path.join(tmp_dir, orig_name)
+            out_name = orig_name[:-4] if orig_name.lower().endswith(".lz4") else orig_name
+            if not out_name.lower().endswith(".img"):
+                out_name += ".img"
+            out_p = os.path.join(tmp_dir, out_name)
+            try:
+                with lz4_lock:
+                    try:
+                        bot.edit_message_text(f"🗜️ Meng-extract `{orig_name}` menjadi `.img`...", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+                    except Exception:
+                        pass
+                    if doc.file_size and doc.file_size > 19 * 1024 * 1024:
+                        raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=70 * 1024 * 1024)
+                    else:
+                        fi = bot.get_file(doc.file_id)
+                        raw = bot.download_file(fi.file_path)
+                    with open(in_p, "wb") as f:
+                        f.write(raw)
+                    del raw
+                    decompress_lz4_frame_file(in_p, out_p)
+                    try:
+                        os.remove(in_p)
+                    except OSError:
+                        pass
+                    fsize = os.path.getsize(out_p)
+                    cap = f"✅ Extract `{orig_name}` selesai!\nFile: `{out_name}` ({fsize/1024/1024:.2f} MB)"
+                    if fsize > 49 * 1024 * 1024:
+                        send_large_via_telethon(msg.chat.id, out_p, cap)
+                    else:
+                        with open(out_p, "rb") as f:
+                            bot.send_document(msg.chat.id, f, caption=cap, parse_mode="Markdown", visible_file_name=out_name)
+                    with open(out_p, "rb") as f:
+                        head24 = f.read(25165824)
+                kind, res, label_txt = classify_extracted_img(out_name, head24)
+                del head24
+                prev_st = user_state.get(uid) or {}
+                cnt = int(prev_st.get("lz4_count", 0)) + 1
+                new_st = {"step": "wait_lz4_file", "lz4_count": cnt}
+                if prev_st.get("scanned_banner"):
+                    new_st["scanned_banner"] = prev_st["scanned_banner"]
                 kb = InlineKeyboardMarkup()
-                if res["ok"]:
-                    user_state[uid] = {"step": "scanned", "scanned_banner": res["banner"][:150]}
+                if kind == "boot_kernel" and res and res.get("ok"):
+                    new_st["scanned_banner"] = res["banner"][:150]
                     if res["ver_tuple"] < (5, 10):
                         kb.add(InlineKeyboardButton("🚀 Lanjut Order Recompile (Pakai Info Ini)", callback_data="fromscan:order"))
                     elif res["ver_tuple"] >= (5, 10):
                         kb.add(InlineKeyboardButton("🔥 Order FinaSU Built-in (GKI 5.10–6.12)", callback_data="tool:gkifinasu"))
-                kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
-                bot.edit_message_text(format_scan_report(res), wait_m.chat.id, wait_m.message_id, parse_mode="Markdown", reply_markup=kb)
-            else:
-                bot.edit_message_text(f"✅ Berhasil extract `{out_name}` (`{fsize/1024/1024:.2f} MB`)!", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
-        except Exception as e:
-            bot.edit_message_text(f"Gagal extract `.lz4`: `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+                    kb.add(InlineKeyboardButton("✅ Selesai Sesi /lz4 (Menu Utama)", callback_data="back:menu"))
+                    user_state[uid] = new_st
+                    bot.edit_message_text(
+                        format_scan_report(res) + "\n\n_Masih ada file `.lz4` lain? Langsung kirim saja ke chat ini._",
+                        wait_m.chat.id,
+                        wait_m.message_id,
+                        parse_mode="Markdown",
+                        reply_markup=kb,
+                    )
+                else:
+                    user_state[uid] = new_st
+                    kb.add(InlineKeyboardButton("✅ Selesai Sesi /lz4 (Menu Utama)", callback_data="back:menu"))
+                    bot.edit_message_text(
+                        f"✅ Berhasil extract `{out_name}` (`{fsize/1024/1024:.2f} MB`)!\n"
+                        f"{label_txt}\n\n"
+                        "_Masih ada file `.lz4` lain (batch)? Langsung kirim saja ke chat ini._",
+                        wait_m.chat.id,
+                        wait_m.message_id,
+                        parse_mode="Markdown",
+                        reply_markup=kb,
+                    )
+            except Exception as e:
+                bot.edit_message_text(f"Gagal extract `{orig_name}`: `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        threading.Thread(target=_process_lz4_one, daemon=True).start()
         return
 
     if not (st and st.get("step") == "wait_boot_scan") and not fname.endswith((".img", ".win", ".zip")):
@@ -3616,8 +3929,51 @@ def handle_text(msg):
     if step == "wait_extract_url":
         if not is_safe_public_url(txt):
             return bot.reply_to(msg, "Link tidak valid. Kirim direct link HTTP/HTTPS file ROM `.zip`.", parse_mode="Markdown")
-        part_name = st["part_name"]
-        base_ex = st.get("extract_price", PRICE_EXTRACT)
+        wanted_parts = [p.strip() for p in st["part_name"].split(",") if p.strip()]
+        chk_m = bot.reply_to(msg, "🔍 Memvalidasi link ROM `.zip` & mengecek ketersediaan partisi...", parse_mode="Markdown")
+        pf = preflight_check_rom_zip(txt, wanted_parts)
+        if not pf.get("ok"):
+            bot.edit_message_text(
+                f"❌ *Validasi Link Gagal:*\n{pf.get('error')}\n\n"
+                "Pastikan mengirim *direct link Recovery/OTA ROM `.zip`* (bukan halaman web, `.tgz`, atau `.tar.md5`).",
+                chk_m.chat.id,
+                chk_m.message_id,
+                parse_mode="Markdown",
+            )
+            return
+        preflight_note = ""
+        if pf.get("checked"):
+            valid_parts = pf.get("valid_parts") or []
+            missing_parts = pf.get("missing_parts") or []
+            if not valid_parts:
+                avail = ", ".join(f"`{p}`" for p in (pf.get("available_sample") or [])) or "_(tidak terdeteksi)_"
+                bot.edit_message_text(
+                    f"❌ *Partisi Tidak Ditemukan di ROM Ini!*\n\n"
+                    f"• Diminta: `{', '.join(wanted_parts)}`\n"
+                    f"• Tersedia di ROM: {avail}\n\n"
+                    "Silakan pilih ulang partisi yang tersedia di menu `/extract` agar tidak gagal saat diproses.",
+                    chk_m.chat.id,
+                    chk_m.message_id,
+                    parse_mode="Markdown",
+                )
+                return
+            wanted_parts = valid_parts
+            if missing_parts:
+                preflight_note = (
+                    f"\n⚠️ *Validasi Awal:* `{', '.join(missing_parts)}` tidak ada di ROM ini & otomatis dikeluarkan. "
+                    f"Tarif disesuaikan untuk `{len(wanted_parts)}` partisi.\n"
+                )
+            bot.edit_message_text(
+                f"✅ Validasi ROM lolos! Partisi ditemukan: `{', '.join(wanted_parts)}`.",
+                chk_m.chat.id,
+                chk_m.message_id,
+                parse_mode="Markdown",
+            )
+        else:
+            bot.edit_message_text("✅ Link diterima, menyiapkan order...", chk_m.chat.id, chk_m.message_id)
+
+        part_name = ",".join(wanted_parts)
+        base_ex = calc_extract_price(len(wanted_parts))
         oid = f"EX{int(time.time()) % 100000}"
         amt = with_unique_code(base_ex)
         db.execute(
@@ -3630,7 +3986,7 @@ def handle_text(msg):
             user_state.pop(uid, None)
             db.execute("UPDATE extract_orders SET status='extracting' WHERE order_id=?", (oid,))
             db.commit()
-            bot.reply_to(msg, f"Mode Uji Coba (Gratis) aktif untuk `@{uname}`! Memulai extract `{part_name}`...", parse_mode="Markdown")
+            bot.reply_to(msg, f"Mode Uji Coba (Gratis) aktif untuk `@{uname}`! Memulai extract `{part_name}`...{preflight_note}", parse_mode="Markdown")
             threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
             return
         user_state[uid] = {"step": "wait_extract_proof", "order_id": oid}
@@ -3644,8 +4000,9 @@ def handle_text(msg):
                 q,
                 caption=(
                     f"Order Extract *#{oid}*\n"
-                    f"Partisi: *`{part_name}`*\n"
-                    f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
+                    f"Partisi: *`{part_name}`*{' (1 Paket .zip)' if len(wanted_parts) > 1 else ''}\n"
+                    f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)"
+                    f"{preflight_note}\n"
                     "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*)."
                 ),
                 parse_mode="Markdown",
