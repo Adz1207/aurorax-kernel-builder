@@ -1215,6 +1215,18 @@ def mask_uid(uid: int) -> str:
     return f"{s[:4]}***{s[-3:]}" if len(s) >= 7 else f"{s[:2]}***"
 
 
+def mask_user_display(uid: int) -> str:
+    try:
+        ch = bot.get_chat(uid)
+        uname = (getattr(ch, "username", None) or "").strip()
+        if uname:
+            masked_u = f"@{uname[:2]}***{uname[-2:]}" if len(uname) >= 5 else f"@{uname[:2]}***"
+            return f"{masked_u} (ID {mask_uid(uid)})"
+    except Exception:
+        pass
+    return f"ID {mask_uid(uid)}"
+
+
 def post_channel_testi(title: str, oid: str, uid: int, service: str, status_line: str):
     target, _ = get_fsub_config()
     if not target:
@@ -1229,7 +1241,7 @@ def post_channel_testi(title: str, oid: str, uid: int, service: str, status_line
             f"*{title}*\n\n"
             f"• Order: `#{oid}`\n"
             f"• Layanan: {service}\n"
-            f"• Pemesan: `ID {mask_uid(uid)}`\n"
+            f"• Pengguna: `{mask_user_display(uid)}`\n"
             f"• Status: {status_line}",
             parse_mode="Markdown",
             reply_markup=kb,
@@ -2143,6 +2155,14 @@ def topup_admin_cb(c):
     db.commit()
     add_balance(uid, amt)
     reward_referrer(uid, amt)
+    nominal = (amt // 1000) * 1000 if amt >= 1000 else amt
+    post_channel_testi(
+        "💳 TOP-UP SALDO WALLET BERHASIL!",
+        tid,
+        uid,
+        f"Top-Up Wallet (`Rp{nominal:,}`)",
+        "Saldo otomatis masuk & siap dipakai (Diskon Rp2.000/order) ⚡",
+    )
     bot.send_message(chat_id, f"✅ Top-Up *#{tid}* sebesar *Rp{amt:,}* berhasil! Saldo Anda sekarang: *Rp{get_balance(uid):,}*.", parse_mode="Markdown")
     bot.edit_message_caption(f"Top-Up #{tid} APPROVED (+Rp{amt:,}).", c.message.chat.id, c.message.message_id)
 
