@@ -1546,7 +1546,7 @@ def cmd_setfsub(msg):
     set_setting("fsub_url", url)
     bot.reply_to(
         msg,
-        f"✅ *ForceSub AKTIF!*\n• Target: `{target}`\n• Link: {url}\n\n"
+        f"✅ *ForceSub AKTIF!*\n• Target: `{target}`\n• Link: `{url}`\n\n"
         "Semua user wajib join sebelum memakai bot. Matikan kapan saja dengan `/delfsub`.",
         parse_mode="Markdown",
     )
@@ -1568,7 +1568,7 @@ def cmd_checkfsub(msg):
     target, url = get_fsub_config()
     if not target:
         return bot.reply_to(msg, "Status ForceSub: *NONAKTIF*.\nAktifkan dengan `/setfsub @username`.", parse_mode="Markdown")
-    bot.reply_to(msg, f"Status ForceSub: *AKTIF*\n• Target: `{target}`\n• Link: {url}", parse_mode="Markdown")
+    bot.reply_to(msg, f"Status ForceSub: *AKTIF*\n• Target: `{target}`\n• Link: `{url}`", parse_mode="Markdown")
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "fsub:recheck")
