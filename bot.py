@@ -123,8 +123,20 @@ DEFAULT_CATALOG = [
     ("veux", "POCO X4 Pro / RN11 Pro 5G ( veux )", "dereference23/kernel_xiaomi_sm6375", "main", "veux_defconfig", "Image"),
     ("a045f", "Samsung Galaxy A04 ( a045f )", "A04-Trees-and-ROMs/android_kernel_samsung_a04", "lineage-22.2", "a04_defconfig", "Image.gz"),
     ("a12s", "Samsung Galaxy A12 Nacho ( a12s )", "rsuntk/android_kernel_samsung_a12s", "C", "exynos850-a12snsxx_defconfig", "Image"),
+    ("a13", "Samsung Galaxy A13 4G ( a13 )", "Samsung-Galaxy-A13-A135F-Development/android_kernel_samsung_exynos850", "lineage-24.0", "exynos850-a13nsxx_defconfig", "Image"),
     ("a32", "Samsung Galaxy A32 4G ( a32 )", "realahnet/android_kernel_samsung_a32", "stock/A325FXXSADXG1", "a32_defconfig", "Image.gz"),
+    ("a51", "Samsung Galaxy A51 ( a51 )", "DaunScape/android_kernel_samsung_a51", "lineage-22.1", "exynos9611-a51_defconfig", "Image"),
+    ("a52q", "Samsung Galaxy A52 4G ( a52q )", "LineageOS/android_kernel_samsung_sm7125", "lineage-24.0", "vendor/lineage-a52q_defconfig", "Image.gz-dtb"),
+    ("a52sxq", "Samsung Galaxy A52s 5G ( a52sxq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-a52sxq_defconfig", "Image"),
     ("a71", "Samsung Galaxy A71 ( a71 )", "LineageOS/android_kernel_samsung_a71", "lineage-24.0", "a71_defconfig", "Image.gz-dtb"),
+    ("a72q", "Samsung Galaxy A72 ( a72q )", "LineageOS/android_kernel_samsung_sm7125", "lineage-24.0", "vendor/lineage-a72q_defconfig", "Image.gz-dtb"),
+    ("a73xq", "Samsung Galaxy A73 5G ( a73xq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-a73xq_defconfig", "Image"),
+    ("m21", "Samsung Galaxy M21 ( m21 )", "DaunScape/android_kernel_samsung_a51", "lineage-22.1", "exynos9611-m21_defconfig", "Image"),
+    ("m31", "Samsung Galaxy M31 ( m31 )", "DaunScape/android_kernel_samsung_a51", "lineage-22.1", "exynos9611-m31_defconfig", "Image"),
+    ("m52xq", "Samsung Galaxy M52 5G ( m52xq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-m52xq_defconfig", "Image"),
+    ("beyond1lte", "Samsung Galaxy S10 ( beyond1lte )", "LineageOS/android_kernel_samsung_exynos9820", "lineage-24.0", "exynos9820-beyond1lte_defconfig", "Image"),
+    ("beyond2lte", "Samsung Galaxy S10+ ( beyond2lte )", "LineageOS/android_kernel_samsung_exynos9820", "lineage-24.0", "exynos9820-beyond2lte_defconfig", "Image"),
+    ("d2s", "Samsung Galaxy Note 10+ ( d2s )", "LineageOS/android_kernel_samsung_exynos9820", "lineage-24.0", "exynos9820-d2s_defconfig", "Image"),
     ("le7n", "Tecno Pova Neo ( le7n )", "async202/android_kernel_tecno_le7n", "master", "le7n_defconfig", "Image.gz"),
     ("x00td", "ASUS ZenFone Max Pro M1 ( X00TD )", "LineageOS/android_kernel_asus_sdm660", "lineage-24.0", "vendor/sdm660-perf_defconfig", "Image.gz-dtb"),
     ("rmx2001", "Realme 6 ( RMX2001 )", "realme-mt6785-devs/android_kernel_realme_mt6785", "lineage-24.0", "k85v1_64_k419_defconfig", "Image.gz"),
@@ -1729,7 +1741,7 @@ def classify_device_brand(codename: str, label: str, repo: str) -> str:
     if any(k in s for k in ("xiaomi", "redmi", "poco", "mi ", "moonstone", "stone", "lavender", "chime", "fog", "spes", "alioth", "munch", "apollo", "surya", "vayu", "sweet", "ginkgo", "joyeuse")):
         if "fogos" not in s and "motorola" not in s:
             return "xiaomi"
-    if any(k in s for k in ("samsung", "galaxy", "a04", "a05", "a06", "a12", "a13", "a14", "a15", "a32", "a51", "a71", "m11", "m12")):
+    if any(k in s for k in ("samsung", "galaxy", "a04", "a05", "a06", "a12", "a13", "a14", "a15", "a32", "a51", "a52", "a71", "a72", "a73", "m11", "m12", "m21", "m31", "m52", "beyond", "d2s")):
         return "samsung"
     if any(k in s for k in ("infinix", "itel", "tecno", "transsion", "le7n")):
         return "transsion"
