@@ -95,8 +95,8 @@ jobs:
           # Clean any old/outdated embedded KernelSU / su_variants Kconfig references first
           rm -rf drivers/kernelsu KernelSU KernelSU-Next
           sed -i '/kernelsu/d; /su_variants\.Kconfig/d' drivers/Makefile drivers/Kconfig || true
-          # Strip hardcoded -Werror / -Werror=... from vendor Makefiles cleanly (no orphan =flag tokens)
-          sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' Makefile
+          # Strip hardcoded -Werror / -Werror=... and duplicate LLD import-instr-limit from Makefiles cleanly
+          sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g; s/-Wl,-mllvm,-import-instr-limit=[0-9]+//g; s/-mllvm[[:space:]]+-import-instr-limit=[0-9]+//g; s/--plugin-opt=-import-instr-limit=[0-9]+//g' Makefile
           find drivers sound net fs kernel arch -type f \( -name "Makefile" -o -name "Kbuild" \) -exec sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' {} +
           if [ "${{ github.event.inputs.mode }}" = "ksun" ]; then
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
