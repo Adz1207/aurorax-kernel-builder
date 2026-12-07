@@ -112,6 +112,10 @@ jobs:
             if [ -f drivers/kernelsu/compat/kernel_compat.h ]; then
               sed -i 's/KERNEL_VERSION(4, 14, 222)/KERNEL_VERSION(5, 2, 0)/' drivers/kernelsu/compat/kernel_compat.h
             fi
+            # Stub obsolete ksu_handle_devpts in drivers/tty/pty.c if KSUN no longer exports it
+            if [ -f drivers/tty/pty.c ] && grep -q "ksu_handle_devpts" drivers/tty/pty.c && ! grep -rq "int ksu_handle_devpts(" drivers/kernelsu/; then
+              sed -i -E 's/extern[[:space:]]+int[[:space:]]+ksu_handle_devpts\([^;]*\);/static inline int ksu_handle_devpts(struct inode *inode) { return 0; }/' drivers/tty/pty.c
+            fi
             if grep -q "copy_to_kernel_nofault(" mm/maccess.c && ! grep -q "probe_kernel_write(" mm/maccess.c; then
               grep -rl "probe_kernel_write" drivers/kernelsu/ | xargs -r sed -i 's/probe_kernel_write/copy_to_kernel_nofault/g'
             fi
