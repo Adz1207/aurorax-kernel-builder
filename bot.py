@@ -60,12 +60,9 @@ ALLOWED_PARTS = (
     "boot.img",
     "init_boot.img",
     "vendor_boot.img",
-    "vendor_kernel_boot.img",
     "dtbo.img",
-    "recovery.img",
     "vbmeta.img",
-    "vbmeta_system.img",
-    "vbmeta_vendor.img",
+    "recovery.img",
 )
 SMALI_PATCHES = [
     ("mock-hide", "Mock Location (Hide)"),
@@ -2454,17 +2451,12 @@ def ask_extract_part(chat_id: int, msg_id: int = None):
     )
     kb.row(
         InlineKeyboardButton("vendor_boot.img", callback_data="expart:vendor_boot.img"),
-        InlineKeyboardButton("vendor_kernel_boot.img", callback_data="expart:vendor_kernel_boot.img"),
-    )
-    kb.row(
         InlineKeyboardButton("dtbo.img", callback_data="expart:dtbo.img"),
-        InlineKeyboardButton("recovery.img", callback_data="expart:recovery.img"),
     )
     kb.row(
         InlineKeyboardButton("vbmeta.img", callback_data="expart:vbmeta.img"),
-        InlineKeyboardButton("vbmeta_system.img", callback_data="expart:vbmeta_system.img"),
+        InlineKeyboardButton("recovery.img", callback_data="expart:recovery.img"),
     )
-    kb.add(InlineKeyboardButton("vbmeta_vendor.img", callback_data="expart:vbmeta_vendor.img"))
     kb.add(InlineKeyboardButton(f"📦 Bundle 2–3 Partisi Sekaligus - Rp{PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD:,}", callback_data="exbundle:open"))
     kb.add(InlineKeyboardButton("🗜️ Extract .lz4 → .img (Samsung — Gratis)", callback_data="tool:extractlz4"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
