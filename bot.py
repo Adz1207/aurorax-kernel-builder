@@ -39,6 +39,7 @@ PRICE_GKI_BRAND = 5000
 PRICE_SMALI = 15000
 PRICE_SMALI_DEODEX = 20000
 PRICE_PRIORITY = 10000
+WALLET_DISCOUNT = 2000
 REFERRAL_PCT = 10
 EST_MIN_BUILD = 15
 EST_MIN_SMALI = 2
@@ -213,6 +214,14 @@ db.execute(
     """CREATE TABLE IF NOT EXISTS bot_settings(
         k TEXT PRIMARY KEY,
         v TEXT
+    )"""
+)
+db.execute(
+    """CREATE TABLE IF NOT EXISTS deliveries(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        file_id TEXT,
+        filename TEXT
     )"""
 )
 try:
@@ -757,6 +766,13 @@ def run_fcetool_job(oid: str):
 
 def with_unique_code(base_amount: int) -> int:
     return base_amount + random.randint(101, 999)
+
+
+def wallet_price(qris_amount: int) -> int:
+    base = (qris_amount // 1000) * 1000
+    if base >= 15000:
+        return max(1000, base - WALLET_DISCOUNT)
+    return base if base > 0 else qris_amount
 
 
 def ensure_wallet(user_id: int, referred_by: int = 0):
@@ -1321,9 +1337,10 @@ def send_qris_for_order(oid: str, username: str = ""):
     db.commit()
     user_state[uid] = {"step": "wait_proof", "order_id": oid}
     bal = get_balance(uid)
+    w_amt = wallet_price(amt)
     kb = InlineKeyboardMarkup()
-    if bal >= amt:
-        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:build:{oid}"))
+    if bal >= w_amt:
+        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:build:{oid}"))
     prio_txt = "⚡ Fast Track" if prio else "Reguler"
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(
@@ -1334,12 +1351,13 @@ def send_qris_for_order(oid: str, username: str = ""):
                 f"Device: {label}\n"
                 f"Mode: *{mode.upper()}* | Jalur: *{prio_txt}*\n"
                 f"Brand: *{brand}*\n"
-                f"Total Bayar (termasuk kode unik): *Rp{amt:,}*\n"
-                f"Saldo Anda: `Rp{bal:,}`\n\n"
-                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer (atau klik *Bayar Pakai Saldo*)."
+                f"Total QRIS (kode unik): *Rp{amt:,}*\n"
+                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n\n"
+                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer (atau klik *Bayar Saldo*).\n"
+                "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile."
             ),
             parse_mode="Markdown",
-            reply_markup=kb if bal >= amt else None,
+            reply_markup=kb if bal >= w_amt else None,
         )
 
 
@@ -1565,6 +1583,7 @@ def register_bot_commands():
         bot.set_my_commands([
             BotCommand("start", "⚡ Buka Menu Utama"),
             BotCommand("profile", "👤 Profil, Saldo & Referral"),
+            BotCommand("myorders", "📦 Riwayat & Ambil Ulang File"),
             BotCommand("finasu", "🔥 FinaSU Built-in (GKI 5.10–6.12)"),
             BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
             BotCommand("extract", "📦 Extract Partisi ROM"),
@@ -1701,6 +1720,7 @@ def build_profile_view(user) -> tuple[str, InlineKeyboardMarkup]:
     uname = f"@{user.username}" if user.username else (user.first_name or "User")
     upline_txt = f"`{ref_by}`" if ref_by else "-"
     kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("📦 Riwayat & Ambil Ulang File", callback_data="tool:myorders"))
     kb.add(InlineKeyboardButton("💰 Top-Up Saldo Wallet", callback_data="tool:wallet"))
     kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
     text = (
@@ -1749,7 +1769,7 @@ def cb_wallet(c):
     bot.edit_message_text(
         f"💰 *Saldo & Program Referral*\n\n"
         f"• Saldo Anda saat ini: *Rp{bal:,}*\n"
-        f"• Pembayaran pakai saldo berjalan *otomatis 24/7* tanpa tunggu verifikasi.\n\n"
+        f"• Pembayaran pakai saldo berjalan *otomatis 24/7* + *DISKON Rp{WALLET_DISCOUNT:,}* & bebas kode unik untuk layanan Kernel/FinaSU/Smali!\n\n"
         f"🤝 *Komisi Referral {REFERRAL_PCT}%:*\n"
         f"Bagikan link Anda di bawah; setiap teman Top-Up/Order, Anda otomatis dapat saldo *{REFERRAL_PCT}%*!\n"
         f"`{ref_link}`",
@@ -1852,38 +1872,43 @@ def pay_with_balance(c):
         if not row or row[0] != uid or row[3] != "waiting_payment":
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, amt, _ = row
-        if get_balance(uid) < amt:
+        w_amt = wallet_price(amt)
+        if get_balance(uid) < w_amt:
             return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -amt)
+        add_balance(uid, -w_amt)
+        db.execute("UPDATE orders_v3 SET amount=? WHERE order_id=?", (w_amt, oid))
+        db.commit()
         user_state.pop(uid, None)
         _, state = enqueue_build(oid)
-        bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+        bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
         if state == "quota_hold":
-            bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.", parse_mode="Markdown")
+            bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.", parse_mode="Markdown")
         elif state.startswith("queued:"):
-            bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
-        bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Order #{oid} (Rp{amt:,}) dari User {uid} → status: {state}.")
+            bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
+        bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Order #{oid} (Rp{w_amt:,}) dari User {uid} → status: {state}.")
     elif kind == "extract":
         row = db.execute("SELECT user_id, chat_id, amount, status FROM extract_orders WHERE order_id=?", (oid,)).fetchone()
         if not row or row[0] != uid or row[3] != "waiting_payment":
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, amt, _ = row
-        if get_balance(uid) < amt:
+        w_amt = wallet_price(amt)
+        if get_balance(uid) < w_amt:
             return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -amt)
-        user_state.pop(uid, None)
-        db.execute("UPDATE extract_orders SET status='extracting' WHERE order_id=?", (oid,))
+        add_balance(uid, -w_amt)
+        db.execute("UPDATE extract_orders SET amount=?, status='extracting' WHERE order_id=?", (w_amt, oid))
         db.commit()
-        bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+        user_state.pop(uid, None)
+        bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
         threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
     elif kind == "brand":
         row = db.execute("SELECT user_id, chat_id, amount, status FROM brand_orders WHERE order_id=?", (oid,)).fetchone()
         if not row or row[0] != uid or row[3] != "waiting_payment":
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, amt, _ = row
-        if get_balance(uid) < amt:
+        w_amt = wallet_price(amt)
+        if get_balance(uid) < w_amt:
             return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -amt)
+        add_balance(uid, -w_amt)
         user_state.pop(uid, None)
         bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
         deliver_gki_brand_module(oid)
@@ -1895,28 +1920,31 @@ def pay_with_balance(c):
         if not row or row[0] != uid or row[6] != "waiting_payment":
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, jar_source, api, patches, amt, _ = row
-        if get_balance(uid) < amt:
+        w_amt = wallet_price(amt)
+        if get_balance(uid) < w_amt:
             return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -amt)
+        add_balance(uid, -w_amt)
+        db.execute("UPDATE smali_orders SET amount=? WHERE order_id=?", (w_amt, oid))
+        db.commit()
         user_state.pop(uid, None)
         ok, state = start_smali_order(oid)
         if ok and state == "quota_hold":
-            bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+            bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order Smali Patcher *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+                f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order Smali Patcher *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
                 parse_mode="Markdown",
             )
         elif ok:
-            bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+            bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order Smali Patcher *#{oid}* (API {api}) sedang diproses di GitHub Actions (±1–2 menit). Modul ZIP akan dikirim otomatis ke sini.",
+                f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order Smali Patcher *#{oid}* (API {api}) sedang diproses di GitHub Actions (±1–2 menit). Modul ZIP akan dikirim otomatis ke sini.",
                 parse_mode="Markdown",
             )
-            bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Smali Order #{oid} (API {api} | Rp{amt:,}) dari User {uid} mulai diproses.")
+            bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Smali Order #{oid} (API {api} | Rp{w_amt:,}) dari User {uid} mulai diproses.")
         else:
-            add_balance(uid, amt)
+            add_balance(uid, w_amt)
             bot.answer_callback_query(c.id, f"Gagal trigger server ({state}), saldo dikembalikan.")
             bot.send_message(ADMIN_ID, f"[SMALI TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
     elif kind == "gki":
@@ -1927,30 +1955,197 @@ def pay_with_balance(c):
         if not row or row[0] != uid or row[5] != "waiting_payment":
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, gki_branch, brand, amt, _ = row
-        if get_balance(uid) < amt:
+        w_amt = wallet_price(amt)
+        if get_balance(uid) < w_amt:
             return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -amt)
+        add_balance(uid, -w_amt)
+        db.execute("UPDATE gki_finasu_orders SET amount=? WHERE order_id=?", (w_amt, oid))
+        db.commit()
         user_state.pop(uid, None)
         ok, state = start_gki_finasu_order(oid)
         if ok and state == "quota_hold":
-            bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+            bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order GKI FinaSU *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+                f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order GKI FinaSU *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
                 parse_mode="Markdown",
             )
         elif ok:
-            bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
+            bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai saldo (*Rp{amt:,}*). Order GKI FinaSU Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
+                f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order GKI FinaSU Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
                 parse_mode="Markdown",
             )
-            bot.send_message(ADMIN_ID, f"[BAYAR SALDO] GKI FinaSU Order #{oid} ({gki_branch} | {brand} | Rp{amt:,}) dari User {uid} mulai di-build.")
+            bot.send_message(ADMIN_ID, f"[BAYAR SALDO] GKI FinaSU Order #{oid} ({gki_branch} | {brand} | Rp{w_amt:,}) dari User {uid} mulai di-build.")
         else:
-            add_balance(uid, amt)
+            add_balance(uid, w_amt)
             bot.answer_callback_query(c.id, f"Gagal trigger server ({state}), saldo dikembalikan.")
             bot.send_message(ADMIN_ID, f"[GKI FINASU TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("refund:"))
+def cb_admin_refund(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    _, kind, oid = c.data.split(":")
+    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders"}
+    tbl = tbl_map.get(kind)
+    if not tbl:
+        return bot.answer_callback_query(c.id, "Jenis order tidak dikenal.")
+    row = db.execute(f"SELECT user_id, chat_id, amount, status FROM {tbl} WHERE order_id=?", (oid,)).fetchone()
+    if not row:
+        return bot.answer_callback_query(c.id, "Order tidak ditemukan.")
+    uid, chat_id, amt, status = row
+    if status == "refunded":
+        return bot.answer_callback_query(c.id, "Order ini sudah di-refund sebelumnya.", show_alert=True)
+    add_balance(uid, amt)
+    db.execute(f"UPDATE {tbl} SET status='refunded' WHERE order_id=?", (oid,))
+    db.commit()
+    try:
+        bot.send_message(
+            chat_id,
+            f"💸 *Refund Otomatis Berhasil — Order #{oid}*\n\n"
+            f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
+            f"Dana sebesar *Rp{amt:,}* sudah dikembalikan ke *Saldo Wallet* Anda (Saldo sekarang: *Rp{get_balance(uid):,}*) dan dapat langsung digunakan kembali kapan saja.",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+    bot.answer_callback_query(c.id, f"Refund Rp{amt:,} terkirim ke Wallet User {uid}!")
+    try:
+        bot.edit_message_text(
+            (c.message.text or "") + f"\n\n✅ *REFUNDED* (+Rp{amt:,} ke Wallet User `{uid}`)",
+            c.message.chat.id,
+            c.message.message_id,
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+
+
+def find_order_owner(oid: str):
+    for kind, tbl in (("build", "orders_v3"), ("gki", "gki_finasu_orders"), ("smali", "smali_orders"), ("extract", "extract_orders")):
+        r = db.execute(f"SELECT user_id, status FROM {tbl} WHERE order_id=?", (oid,)).fetchone()
+        if r:
+            return kind, int(r[0]), r[1]
+    return None, 0, ""
+
+
+def resend_order_file(uid: int, chat_id: int, oid: str):
+    kind, owner_id, _ = find_order_owner(oid)
+    if not kind:
+        return bot.send_message(chat_id, f"Order `#{oid}` tidak ditemukan.", parse_mode="Markdown")
+    if uid != owner_id and uid != ADMIN_ID:
+        return bot.send_message(chat_id, "Anda tidak memiliki akses untuk mengambil file order ini.")
+
+    cached = db.execute("SELECT file_id, filename FROM deliveries WHERE order_id=?", (oid,)).fetchone()
+    if cached and cached[0]:
+        return bot.send_document(chat_id, cached[0], caption=f"📦 Pengiriman ulang Order *#{oid}* (`{cached[1]}`).", parse_mode="Markdown")
+
+    wait_m = bot.send_message(chat_id, f"Mencari arsip Order `#{oid}` di server (retensi 14 hari)...", parse_mode="Markdown")
+    tmp_dir = tempfile.mkdtemp(prefix="resend_")
+    try:
+        hdrs = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
+        r = requests.get(f"https://api.github.com/repos/{GH_REPO}/actions/artifacts", params={"per_page": 50}, headers=hdrs, timeout=15)
+        if r.status_code != 200:
+            return bot.edit_message_text(f"Gagal mengakses arsip server (HTTP {r.status_code}).", wait_m.chat.id, wait_m.message_id)
+        art = next((a for a in r.json().get("artifacts", []) if oid in a.get("name", "") and not a.get("expired")), None)
+        if not art:
+            return bot.edit_message_text(
+                f"File Order `#{oid}` belum selesai atau sudah melewati masa retensi 14 hari.",
+                wait_m.chat.id,
+                wait_m.message_id,
+                parse_mode="Markdown",
+            )
+        dl = requests.get(art["archive_download_url"], headers=hdrs, stream=True, timeout=60)
+        dl.raise_for_status()
+        outer_zip = os.path.join(tmp_dir, "artifact.zip")
+        with open(outer_zip, "wb") as f:
+            for chunk in dl.iter_content(chunk_size=262144):
+                f.write(chunk)
+        with zipfile.ZipFile(outer_zip) as z:
+            inner = next((nm for nm in z.namelist() if nm.endswith((".zip", ".img"))), None)
+            if not inner:
+                return bot.edit_message_text("Isi arsip tidak valid.", wait_m.chat.id, wait_m.message_id)
+            out_path = z.extract(inner, tmp_dir)
+        fsize = os.path.getsize(out_path)
+        cap = f"📦 Pengiriman ulang Order *#{oid}* (`{os.path.basename(out_path)}`)."
+        if fsize > 49 * 1024 * 1024:
+            send_large_via_telethon(chat_id, out_path, cap)
+        else:
+            with open(out_path, "rb") as f:
+                sent = bot.send_document(chat_id, f, caption=cap, parse_mode="Markdown")
+            if sent and sent.document:
+                db.execute("INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)", (oid, owner_id, sent.document.file_id, os.path.basename(out_path)))
+                db.commit()
+        bot.delete_message(wait_m.chat.id, wait_m.message_id)
+    except Exception as e:
+        bot.edit_message_text(f"Gagal mengambil ulang file: `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def build_myorders_view(uid: int) -> tuple[str, InlineKeyboardMarkup]:
+    rows = []
+    for o, lbl, st in db.execute("SELECT order_id, label, status FROM orders_v3 WHERE user_id=? ORDER BY rowid DESC LIMIT 4", (uid,)):
+        rows.append((o, f"Kernel {lbl}", st))
+    for o, br, st in db.execute("SELECT order_id, gki_branch, status FROM gki_finasu_orders WHERE user_id=? ORDER BY rowid DESC LIMIT 3", (uid,)):
+        rows.append((o, f"GKI FinaSU {br}", st))
+    for o, api, st in db.execute("SELECT order_id, api, status FROM smali_orders WHERE user_id=? ORDER BY rowid DESC LIMIT 3", (uid,)):
+        rows.append((o, f"Smali API {api}", st))
+    for o, pt, st in db.execute("SELECT order_id, part_name, status FROM extract_orders WHERE user_id=? ORDER BY rowid DESC LIMIT 3", (uid,)):
+        rows.append((o, f"Extract {pt}", st))
+
+    kb = InlineKeyboardMarkup()
+    lines = []
+    for o, desc, st in rows[:8]:
+        lines.append(f"• `#{o}` — {desc} (`{st}`)")
+        if st not in ("waiting_payment", "rejected", "refunded"):
+            kb.add(InlineKeyboardButton(f"📥 Ambil Ulang #{o}", callback_data=f"resend:{o}"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Profil", callback_data="tool:profile"))
+    body = "\n".join(lines) if lines else "_Belum ada riwayat order._"
+    text = (
+        "📦 *Riwayat Order & Ambil Ulang File*\n"
+        "_File hasil build tersimpan otomatis hingga 14 hari. Klik tombol di bawah atau ketik `/ambil ORDER_ID`:_\n\n"
+        f"{body}"
+    )
+    return text, kb
+
+
+@bot.message_handler(commands=["myorders"])
+def cmd_myorders(msg):
+    if msg.chat.type == "private" and not is_user_subscribed(msg.from_user.id):
+        ftext, fkb = build_fsub_prompt()
+        return bot.send_message(msg.chat.id, ftext, parse_mode="Markdown", reply_markup=fkb)
+    text, kb = build_myorders_view(msg.from_user.id)
+    bot.reply_to(msg, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.message_handler(commands=["ambil"])
+def cmd_ambil(msg):
+    if msg.chat.type == "private" and not is_user_subscribed(msg.from_user.id):
+        ftext, fkb = build_fsub_prompt()
+        return bot.send_message(msg.chat.id, ftext, parse_mode="Markdown", reply_markup=fkb)
+    parts = msg.text.split()
+    if len(parts) != 2:
+        return bot.reply_to(msg, "Format: `/ambil ORDER_ID` (contoh: `/ambil AX58427`)", parse_mode="Markdown")
+    oid = parts[1].lstrip("#").strip()
+    threading.Thread(target=resend_order_file, args=(msg.from_user.id, msg.chat.id, oid), daemon=True).start()
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:myorders")
+def cb_myorders(c):
+    bot.answer_callback_query(c.id)
+    text, kb = build_myorders_view(c.from_user.id)
+    bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("resend:"))
+def cb_resend(c):
+    oid = c.data.split(":", 1)[1]
+    bot.answer_callback_query(c.id, f"Menyiapkan file #{oid}...")
+    threading.Thread(target=resend_order_file, args=(c.from_user.id, c.message.chat.id, oid), daemon=True).start()
 
 
 @bot.message_handler(commands=["updatebot"])
@@ -2421,9 +2616,10 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
 
     user_state[uid] = {"step": "wait_gkifinasu_proof", "order_id": oid}
     bal = get_balance(uid)
+    w_amt = wallet_price(amt)
     kb = InlineKeyboardMarkup()
-    if bal >= amt:
-        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:gki:{oid}"))
+    if bal >= w_amt:
+        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:gki:{oid}"))
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(
             chat_id,
@@ -2432,12 +2628,13 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
                 f"Order GKI FinaSU Built-in *#{oid}*\n"
                 f"Kernel GKI: `{gki_branch}`\n"
                 f"Brand: *{brand}*\n"
-                f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
-                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*).\n"
+                f"Total QRIS (kode unik): *Rp{amt:,}*\n"
+                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n\n"
+                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Saldo*).\n"
                 "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile."
             ),
             parse_mode="Markdown",
-            reply_markup=kb if bal >= amt else None,
+            reply_markup=kb if bal >= w_amt else None,
         )
 
 
@@ -2605,9 +2802,10 @@ def cb_smali_pay(c):
 
     user_state[uid] = {"step": "wait_smali_proof", "order_id": oid}
     bal = get_balance(uid)
+    w_amt = wallet_price(amt)
     kb = InlineKeyboardMarkup()
-    if bal >= amt:
-        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:smali:{oid}"))
+    if bal >= w_amt:
+        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:smali:{oid}"))
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(
             c.message.chat.id,
@@ -2616,12 +2814,13 @@ def cb_smali_pay(c):
                 f"Order Smali Patcher *#{oid}*\n"
                 f"Android API: `{api}`\n"
                 f"Patch: `{patches_csv}`\n"
-                f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
-                "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*).\n"
+                f"Total QRIS (kode unik): *Rp{amt:,}*\n"
+                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n\n"
+                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Saldo*).\n"
                 "_Catatan: Selalu siapkan akses disable modul (KSU/TWRP/Safe Mode) sebelum flash._"
             ),
             parse_mode="Markdown",
-            reply_markup=kb if bal >= amt else None,
+            reply_markup=kb if bal >= w_amt else None,
         )
 
 

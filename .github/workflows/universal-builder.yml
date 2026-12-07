@@ -231,6 +231,7 @@ jobs:
           export PATH="$HOME/clang/bin:$PATH"
           export KBUILD_BUILD_USER="${{ github.event.inputs.brand }}"
           export KBUILD_BUILD_HOST="Build"
+          set -o pipefail
           make -j$(nproc) O=out \
             ARCH=arm64 \
             CC=clang \
@@ -239,7 +240,7 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             KCFLAGS="-Wno-error" \
-            "${{ github.event.inputs.image }}"
+            "${{ github.event.inputs.image }}" 2>&1 | tee build.log
 
       - name: Package AnyKernel3 & Deliver to Telegram
         run: |
@@ -335,7 +336,7 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.OUTZIP }}
+          name: ${{ github.event.inputs.order_id }}-${{ env.OUTZIP }}
           path: ${{ env.OUTZIP }}
           retention-days: 14
 
@@ -343,7 +344,15 @@ jobs:
         if: failure()
         run: |
           if [ -n "${{ secrets.ADMIN_CHAT_ID }}" ] && [ -n "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
+            DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|can't open file" build.log 2>/dev/null | head -n 4 | cut -c1-140 || true)
+            [ -z "$DIAG" ] && DIAG="Cek log lengkap di tautan GitHub Actions."
+            OID="${{ github.event.inputs.order_id }}"
+            MSG=$(printf '❌ Build GAGAL Order #%s (%s / %s)\n\n🔎 Auto-Diagnostic:\n%s\n\nLog: %s/%s/actions/runs/%s' \
+              "$OID" "${{ github.event.inputs.repo }}" "${{ github.event.inputs.mode }}" "$DIAG" \
+              "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
+            KB=$(printf '{"inline_keyboard":[[{"text":"💸 Refund Otomatis ke Wallet User","callback_data":"refund:build:%s"}]]}' "$OID")
             curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
               -d "chat_id=${{ secrets.ADMIN_CHAT_ID }}" \
-              -d "text=Build GAGAL Order #${{ github.event.inputs.order_id }} (${{ github.event.inputs.repo }} / ${{ github.event.inputs.mode }}). Log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              --data-urlencode "text=$MSG" \
+              --data-urlencode "reply_markup=$KB" >/dev/null
           fi
