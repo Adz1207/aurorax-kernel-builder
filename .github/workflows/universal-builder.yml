@@ -180,11 +180,32 @@ jobs:
             --enable KALLSYMS_ALL \
             --enable OVERLAY_FS
           if [ "${{ github.event.inputs.mode }}" = "ksun" ]; then
-            ./scripts/config --file out/.config \
-              --enable KSU \
-              --disable KSU_MANUAL_HOOK \
-              --disable KSU_KPROBES_HOOK \
-              --enable KSU_SYSCALL_TABLE_HOOK
+            KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
+            KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
+            if [ "${KMAJ:-4}" -eq 4 ] && [ "${KMIN:-19}" -lt 17 ]; then
+              if grep -q "ksu_handle_execveat" fs/exec.c; then
+                echo "Kernel ${KMAJ}.${KMIN} (< 4.17) + manual hooks detected -> KSU_MANUAL_HOOK"
+                ./scripts/config --file out/.config \
+                  --enable KSU \
+                  --enable KSU_MANUAL_HOOK \
+                  --disable KSU_KPROBES_HOOK \
+                  --disable KSU_SYSCALL_TABLE_HOOK
+              else
+                echo "Kernel ${KMAJ}.${KMIN} (< 4.17) -> KSU_KPROBES_HOOK"
+                ./scripts/config --file out/.config \
+                  --enable KSU \
+                  --enable KPROBES \
+                  --enable KSU_KPROBES_HOOK \
+                  --disable KSU_MANUAL_HOOK \
+                  --disable KSU_SYSCALL_TABLE_HOOK
+              fi
+            else
+              ./scripts/config --file out/.config \
+                --enable KSU \
+                --disable KSU_MANUAL_HOOK \
+                --disable KSU_KPROBES_HOOK \
+                --enable KSU_SYSCALL_TABLE_HOOK
+            fi
           elif [ "${{ github.event.inputs.mode }}" = "finasu" ]; then
             ./scripts/config --file out/.config \
               --enable KSU \
