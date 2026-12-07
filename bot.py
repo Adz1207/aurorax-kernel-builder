@@ -121,22 +121,26 @@ DEFAULT_CATALOG = [
     ("begonia", "Redmi Note 8 Pro ( begonia )", "xiaomi-begonia-dev/android_kernel_xiaomi_mt6785", "fifteen", "begonia_user_defconfig", "Image.gz-dtb"),
     ("rosemary", "Redmi Note 10S ( rosemary )", "silont-project/kernel_xiaomi_rosemary", "saponaria-r3", "rosemary_defconfig", "Image.gz-dtb"),
     ("veux", "POCO X4 Pro / RN11 Pro 5G ( veux )", "dereference23/kernel_xiaomi_sm6375", "main", "veux_defconfig", "Image"),
-    ("a045f", "Samsung Galaxy A04 ( a045f )", "A04-Trees-and-ROMs/android_kernel_samsung_a04", "lineage-22.2", "a04_defconfig", "Image.gz"),
-    ("a12s", "Samsung Galaxy A12 Nacho ( a12s )", "rsuntk/android_kernel_samsung_a12s", "C", "exynos850-a12snsxx_defconfig", "Image"),
-    ("a13", "Samsung Galaxy A13 4G ( a13 )", "Samsung-Galaxy-A13-A135F-Development/android_kernel_samsung_exynos850", "lineage-24.0", "exynos850-a13nsxx_defconfig", "Image"),
-    ("a32", "Samsung Galaxy A32 4G ( a32 )", "realahnet/android_kernel_samsung_a32", "stock/A325FXXSADXG1", "a32_defconfig", "Image.gz"),
-    ("a51", "Samsung Galaxy A51 ( a51 )", "DaunScape/android_kernel_samsung_a51", "lineage-22.1", "exynos9611-a51_defconfig", "Image"),
-    ("a52q", "Samsung Galaxy A52 4G ( a52q )", "LineageOS/android_kernel_samsung_sm7125", "lineage-24.0", "vendor/lineage-a52q_defconfig", "Image.gz-dtb"),
-    ("a52sxq", "Samsung Galaxy A52s 5G ( a52sxq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-a52sxq_defconfig", "Image"),
-    ("a71", "Samsung Galaxy A71 ( a71 )", "LineageOS/android_kernel_samsung_a71", "lineage-24.0", "a71_defconfig", "Image.gz-dtb"),
-    ("a72q", "Samsung Galaxy A72 ( a72q )", "LineageOS/android_kernel_samsung_sm7125", "lineage-24.0", "vendor/lineage-a72q_defconfig", "Image.gz-dtb"),
-    ("a73xq", "Samsung Galaxy A73 5G ( a73xq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-a73xq_defconfig", "Image"),
-    ("m21", "Samsung Galaxy M21 ( m21 )", "DaunScape/android_kernel_samsung_a51", "lineage-22.1", "exynos9611-m21_defconfig", "Image"),
-    ("m31", "Samsung Galaxy M31 ( m31 )", "DaunScape/android_kernel_samsung_a51", "lineage-22.1", "exynos9611-m31_defconfig", "Image"),
-    ("m52xq", "Samsung Galaxy M52 5G ( m52xq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-m52xq_defconfig", "Image"),
-    ("beyond1lte", "Samsung Galaxy S10 ( beyond1lte )", "LineageOS/android_kernel_samsung_exynos9820", "lineage-24.0", "exynos9820-beyond1lte_defconfig", "Image"),
-    ("beyond2lte", "Samsung Galaxy S10+ ( beyond2lte )", "LineageOS/android_kernel_samsung_exynos9820", "lineage-24.0", "exynos9820-beyond2lte_defconfig", "Image"),
-    ("d2s", "Samsung Galaxy Note 10+ ( d2s )", "LineageOS/android_kernel_samsung_exynos9820", "lineage-24.0", "exynos9820-d2s_defconfig", "Image"),
+    ("a045f", "Samsung Galaxy A04 [OneUI] ( a045f )", "A04-Trees-and-ROMs/android_kernel_samsung_a04", "lineage-22.2", "a04_defconfig", "Image.gz"),
+    ("a12s", "Samsung Galaxy A12 Nacho [OneUI] ( a12s )", "rsuntk/android_kernel_samsung_a12s", "C", "exynos850-a12snsxx_defconfig", "Image"),
+    ("m12", "Samsung Galaxy M12 [OneUI] ( m12 )", "rsuntk/android_kernel_samsung_a12s", "C", "exynos850-m12nsxx_defconfig", "Image"),
+    ("a32", "Samsung Galaxy A32 4G [OneUI] ( a32 )", "realahnet/android_kernel_samsung_a32", "stock/A325FXXSADXG1", "a32_defconfig", "Image.gz"),
+    ("m21", "Samsung Galaxy M21 [OneUI] ( m21 )", "stufss/kernel_samsung_M215F_CVH1", "upstream-4.14-q", "m21_defconfig", "Image"),
+    ("m31", "Samsung Galaxy M31 [OneUI] ( m31 )", "stufss/kernel_samsung_M215F_CVH1", "upstream-4.14-q", "m31_defconfig", "Image"),
+    ("m31s", "Samsung Galaxy M31s [OneUI] ( m31s )", "stufss/kernel_samsung_M215F_CVH1", "upstream-4.14-q", "m31s_defconfig", "Image"),
+    ("a73xq", "Samsung Galaxy A73 5G [OneUI] ( a73xq )", "salvogiangri/android_kernel_samsung_sm7325", "sep-17/stock", "vendor/a73xq_eur_open_defconfig", "Image"),
+    ("beyond0lte", "Samsung Galaxy S10e [OneUI] ( beyond0lte )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-beyond0lte_defconfig", "Image"),
+    ("beyond1lte", "Samsung Galaxy S10 [OneUI] ( beyond1lte )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-beyond1lte_defconfig", "Image"),
+    ("beyond2lte", "Samsung Galaxy S10+ [OneUI] ( beyond2lte )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-beyond2lte_defconfig", "Image"),
+    ("d1", "Samsung Galaxy Note 10 [OneUI] ( d1 )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-d1_defconfig", "Image"),
+    ("d2s", "Samsung Galaxy Note 10+ [OneUI] ( d2s )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-d2s_defconfig", "Image"),
+    ("a13", "Samsung Galaxy A13 4G [AOSP/LOS] ( a13 )", "Samsung-Galaxy-A13-A135F-Development/android_kernel_samsung_exynos850", "lineage-24.0", "exynos850-a13nsxx_defconfig", "Image"),
+    ("a51", "Samsung Galaxy A51 [AOSP/LOS] ( a51 )", "DaunScape/android_kernel_samsung_a51", "lineage-22.1", "exynos9611-a51_defconfig", "Image"),
+    ("a52q", "Samsung Galaxy A52 4G [AOSP/LOS] ( a52q )", "LineageOS/android_kernel_samsung_sm7125", "lineage-24.0", "vendor/lineage-a52q_defconfig", "Image.gz-dtb"),
+    ("a52sxq", "Samsung Galaxy A52s 5G [AOSP/LOS] ( a52sxq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-a52sxq_defconfig", "Image"),
+    ("a71", "Samsung Galaxy A71 [AOSP/LOS] ( a71 )", "LineageOS/android_kernel_samsung_a71", "lineage-24.0", "a71_defconfig", "Image.gz-dtb"),
+    ("a72q", "Samsung Galaxy A72 [AOSP/LOS] ( a72q )", "LineageOS/android_kernel_samsung_sm7125", "lineage-24.0", "vendor/lineage-a72q_defconfig", "Image.gz-dtb"),
+    ("m52xq", "Samsung Galaxy M52 5G [AOSP/LOS] ( m52xq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-m52xq_defconfig", "Image"),
     ("le7n", "Tecno Pova Neo ( le7n )", "async202/android_kernel_tecno_le7n", "master", "le7n_defconfig", "Image.gz"),
     ("x00td", "ASUS ZenFone Max Pro M1 ( X00TD )", "LineageOS/android_kernel_asus_sdm660", "lineage-24.0", "vendor/sdm660-perf_defconfig", "Image.gz-dtb"),
     ("rmx2001", "Realme 6 ( RMX2001 )", "realme-mt6785-devs/android_kernel_realme_mt6785", "lineage-24.0", "k85v1_64_k419_defconfig", "Image.gz"),
@@ -265,8 +269,7 @@ try:
 except sqlite3.OperationalError:
     pass
 for row in DEFAULT_CATALOG:
-    db.execute("INSERT OR IGNORE INTO catalog VALUES (?,?,?,?,?,?)", row)
-    db.execute("UPDATE catalog SET label=? WHERE codename=?", (row[1], row[0]))
+    db.execute("INSERT OR REPLACE INTO catalog VALUES (?,?,?,?,?,?)", row)
 db.commit()
 
 bot = telebot.TeleBot(BOT_TOKEN)
@@ -1741,7 +1744,7 @@ def classify_device_brand(codename: str, label: str, repo: str) -> str:
     if any(k in s for k in ("xiaomi", "redmi", "poco", "mi ", "moonstone", "stone", "lavender", "chime", "fog", "spes", "alioth", "munch", "apollo", "surya", "vayu", "sweet", "ginkgo", "joyeuse")):
         if "fogos" not in s and "motorola" not in s:
             return "xiaomi"
-    if any(k in s for k in ("samsung", "galaxy", "a04", "a05", "a06", "a12", "a13", "a14", "a15", "a32", "a51", "a52", "a71", "a72", "a73", "m11", "m12", "m21", "m31", "m52", "beyond", "d2s")):
+    if any(k in s for k in ("samsung", "galaxy", "a04", "a05", "a06", "a12", "a13", "a14", "a15", "a32", "a51", "a52", "a71", "a72", "a73", "m11", "m12", "m21", "m31", "m52", "beyond", "d1", "d2s")):
         return "samsung"
     if any(k in s for k in ("infinix", "itel", "tecno", "transsion", "le7n")):
         return "transsion"
@@ -1809,17 +1812,25 @@ def build_brand_menu(brand_key: str, page: int = 0):
             nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"merek:{brand_key}:{page + 1}"))
         kb.row(*nav)
 
-    if brand_key == "transsion":
+    if brand_key == "samsung":
+        kb.add(InlineKeyboardButton("🔥 Samsung Baru OneUI (GKI 5.10–6.12 FinaSU)", callback_data="tool:gkifinasu"))
+    elif brand_key == "transsion":
         kb.add(InlineKeyboardButton("🔥 Infinix/Tecno/Itel Baru (GKI 5.10–6.12 FinaSU)", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"➕ Request Codename {title}", callback_data="dev:request"))
     kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
 
     if items:
-        extra_note = (
-            "\n_Catatan: Seri Infinix / Tecno / Itel terbaru (Note 30/40, GT 20/30, Pova 5/6, Itel RS4/P55) memakai GKI 5.10–6.12 — klik tombol FinaSU Built-in di bawah!_"
-            if brand_key == "transsion"
-            else ""
-        )
+        if brand_key == "samsung":
+            extra_note = (
+                "\n_Info: Tag [OneUI] = berbasis Stock OneUI (siap FolkPatch/APatch). Tag [AOSP/LOS] = khusus Custom ROM. "
+                "Untuk Samsung baru (A15/A24/A25/A34/A35/A54/A55/S22–S24) di OneUI, klik tombol GKI 5.10–6.12 di bawah!_"
+            )
+        elif brand_key == "transsion":
+            extra_note = (
+                "\n_Catatan: Seri Infinix / Tecno / Itel terbaru (Note 30/40, GT 20/30, Pova 5/6, Itel RS4/P55) memakai GKI 5.10–6.12 — klik tombol FinaSU Built-in di bawah!_"
+            )
+        else:
+            extra_note = ""
         text = f"📱 *Katalog {title}* _(Halaman {page + 1}/{total_pages})_{extra_note}\n\nPilih tipe HP Anda:"
     else:
         text = (
