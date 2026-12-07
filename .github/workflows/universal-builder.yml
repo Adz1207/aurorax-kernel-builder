@@ -293,8 +293,10 @@ jobs:
 
           TESTI_CHAT="${{ github.event.inputs.testi_chat_id }}"
           if [ -n "$TESTI_CHAT" ] && [ -n "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
-            TMSG=$(printf '✅ ORDER SELESAI & TERKIRIM!\n\n• Order: #%s\n• Layanan: Recompile Kernel (%s | %s | %s)\n• File: %s\n• Status: Sukses 100%% & terkirim otomatis ke pemesan ⚡' \
-              "${{ github.event.inputs.order_id }}" "$CODE" "${{ github.event.inputs.mode }}" "${{ github.event.inputs.brand }}" "$OUTZIP")
+            CID="${{ github.event.inputs.chat_id }}"
+            MASK_ID="${CID:0:4}***${CID: -3}"
+            TMSG=$(printf '✅ ORDER SELESAI & TERKIRIM!\n\n• Order: #%s\n• Layanan: Recompile Kernel (%s | %s | %s)\n• Pemesan: ID %s\n• File: %s\n• Status: Sukses 100%% & terkirim otomatis ke pemesan ⚡' \
+              "${{ github.event.inputs.order_id }}" "$CODE" "${{ github.event.inputs.mode }}" "${{ github.event.inputs.brand }}" "$MASK_ID" "$OUTZIP")
             curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
               -d "chat_id=${TESTI_CHAT}" \
               --data-urlencode "text=$TMSG" >/dev/null
