@@ -55,7 +55,17 @@ GKI_FINASU_BRANCHES = [
     ("android15-6.6-lts", "Android 15 — Kernel 6.6 GKI"),
     ("android16-6.12-lts", "Android 16 — Kernel 6.12 GKI"),
 ]
-ALLOWED_PARTS = ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img")
+ALLOWED_PARTS = (
+    "boot.img",
+    "init_boot.img",
+    "vendor_boot.img",
+    "vendor_kernel_boot.img",
+    "dtbo.img",
+    "recovery.img",
+    "vbmeta.img",
+    "vbmeta_system.img",
+    "vbmeta_vendor.img",
+)
 SMALI_PATCHES = [
     ("mock-hide", "Mock Location (Hide)"),
     ("mock-permission", "Mock App (No Dev Opt)"),
@@ -1587,7 +1597,9 @@ def register_bot_commands():
             BotCommand("finasu", "🔥 FinaSU Built-in (GKI 5.10–6.12)"),
             BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
             BotCommand("extract", "📦 Extract Partisi ROM"),
+            BotCommand("lz4", "🗜️ Extract .lz4 → .img Samsung (Gratis)"),
             BotCommand("cekboot", "🔍 Cek boot.img / AnyKernel3 (Gratis)"),
+            BotCommand("cekstack", "🩺 Cek Konflik Modul Root (Gratis)"),
         ])
     except Exception:
         pass
@@ -2416,9 +2428,17 @@ def ask_extract_part(chat_id: int, msg_id: int = None):
     )
     kb.row(
         InlineKeyboardButton("vendor_boot.img", callback_data="expart:vendor_boot.img"),
-        InlineKeyboardButton("dtbo.img", callback_data="expart:dtbo.img"),
+        InlineKeyboardButton("vendor_kernel_boot.img", callback_data="expart:vendor_kernel_boot.img"),
     )
-    kb.add(InlineKeyboardButton("vbmeta.img", callback_data="expart:vbmeta.img"))
+    kb.row(
+        InlineKeyboardButton("dtbo.img", callback_data="expart:dtbo.img"),
+        InlineKeyboardButton("recovery.img", callback_data="expart:recovery.img"),
+    )
+    kb.row(
+        InlineKeyboardButton("vbmeta.img", callback_data="expart:vbmeta.img"),
+        InlineKeyboardButton("vbmeta_system.img", callback_data="expart:vbmeta_system.img"),
+    )
+    kb.add(InlineKeyboardButton("vbmeta_vendor.img", callback_data="expart:vbmeta_vendor.img"))
     kb.add(InlineKeyboardButton("🗜️ Extract .lz4 → .img (Samsung — Gratis)", callback_data="tool:extractlz4"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = (
@@ -2905,6 +2925,83 @@ def extract_admin_action(c):
     threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
 
 
+def analyze_root_stack(text: str) -> str:
+    s = text.lower()
+    issues = []
+    tips = []
+
+    managers = [m for m in ("magisk", "kernelsu", "ksun", "finasu", "sukisu", "apatch", "folkpatch", "aster") if m in s]
+    norm_mgrs = set()
+    for m in managers:
+        if m in ("kernelsu", "ksun", "finasu", "sukisu"):
+            norm_mgrs.add("KernelSU/FinaSU")
+        elif m in ("apatch", "folkpatch", "aster"):
+            norm_mgrs.add("APatch/FolkPatch/Aster")
+        else:
+            norm_mgrs.add("Magisk")
+    if len(norm_mgrs) > 1:
+        issues.append(f"❌ *Bentrok Root Manager:* Terdeteksi lebih dari satu root manager ({', '.join(sorted(norm_mgrs))}). Gunakan hanya *1 root manager* agar `su` & mount tidak bentrok.")
+
+    zygisks = [z for z in ("zygisknext", "rezygisk", "neozygisk", "folkzygisk", "magisk zygisk", "built-in zygisk") if z in s]
+    if len(zygisks) > 1:
+        issues.append(f"❌ *Bentrok Zygisk:* Terdeteksi > 1 implementasi Zygisk ({', '.join(zygisks)}). Pilih *salah satu saja* (jika pakai ZygiskNext/ReZygisk/NeoZygisk, matikan Zygisk bawaan).")
+
+    if "shamiko" in s and any(k in s for k in ("rezygisk", "neozygisk")):
+        issues.append("⚠️ *Kompatibilitas Shamiko:* Shamiko umumnya hanya berjalan optimal dengan ZygiskNext / Magisk Zygisk, bukan ReZygisk/NeoZygisk.")
+
+    if any(k in s for k in ("smalipatcher", "services.jar")) and "lsposed" in s:
+        tips.append("ℹ️ *SmaliPatcher + LSPosed:* Pastikan tidak ada modul Xposed yang mem-hook method `services.jar` yang sama dengan patch Smali Anda agar tidak bootloop.")
+
+    if "overlayfs" in s and "magic mount" in s:
+        issues.append("⚠️ *Bentrok Mount:* Jangan aktifkan OverlayFS dan Magic Mount secara bersamaan pada modul meta.")
+
+    if not issues:
+        header = "✅ *Tidak Ditemukan Konflik Kritis!* Stack modul Anda terlihat rapi."
+    else:
+        header = "🚨 *Ditemukan Potensi Konflik Stack Modul:*"
+
+    tips.append("• Selalu backup `boot.img` / `init_boot.img` original sebelum pasang modul sistem baru.")
+    tips.append("• Pastikan tahu cara masuk *Safe Mode* (KSU/APatch: tekan Vol Down 3× saat boot) atau TWRP untuk disable modul jika bootloop.")
+
+    body = "\n".join(issues) + ("\n\n" if issues else "\n") + "*Saran Pengecekan:*\n" + "\n".join(tips)
+    return f"🩺 *Hasil Analisis Stack Root*\n\n{header}\n{body}"
+
+
+@bot.message_handler(commands=["cekstack"])
+def cmd_cekstack(msg):
+    if msg.chat.type == "private" and not is_user_subscribed(msg.from_user.id):
+        ftext, fkb = build_fsub_prompt()
+        return bot.send_message(msg.chat.id, ftext, parse_mode="Markdown", reply_markup=fkb)
+    user_state[msg.from_user.id] = {"step": "wait_stack_text"}
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    bot.reply_to(
+        msg,
+        "🩺 *Cek Konflik Stack Modul Root (GRATIS)*\n\n"
+        "Kirim daftar root manager & modul yang Anda pakai (boleh dipisah koma atau baris baru).\n"
+        "Contoh:\n`KernelSU-Next, ZygiskNext, NeoZygisk, LSPosed, SmaliPatcher`",
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:cekstack")
+def cb_cekstack(c):
+    user_state[c.from_user.id] = {"step": "wait_stack_text"}
+    bot.answer_callback_query(c.id)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    bot.edit_message_text(
+        "🩺 *Cek Konflik Stack Modul Root (GRATIS)*\n\n"
+        "Kirim daftar root manager & modul yang Anda pakai (boleh dipisah koma atau baris baru).\n"
+        "Contoh:\n`KernelSU-Next, ZygiskNext, NeoZygisk, LSPosed, SmaliPatcher`",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
 @bot.message_handler(commands=["cekboot"])
 def cmd_cekboot(msg):
     user_state[msg.from_user.id] = {"step": "wait_boot_scan"}
@@ -2922,6 +3019,7 @@ def cmd_cekboot(msg):
 def cb_cekboot(c):
     user_state[c.from_user.id] = {"step": "wait_boot_scan"}
     kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("🩺 Cek Konflik Modul Root (Gratis)", callback_data="tool:cekstack"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.edit_message_text(
         "Kirim file *`boot.img`* (hingga 2 GB) atau file *AnyKernel3 `.zip`* langsung ke chat ini, atau kirim link download.",
@@ -3365,6 +3463,13 @@ def handle_text(msg):
                 parse_mode="Markdown",
                 reply_markup=kb if bal >= amt else None,
             )
+
+    if step == "wait_stack_text":
+        user_state.pop(uid, None)
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("🩺 Cek Stack Lagi", callback_data="tool:cekstack"))
+        kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+        return bot.reply_to(msg, analyze_root_stack(txt), parse_mode="Markdown", reply_markup=kb)
 
     if step == "wait_gkifinasu_custom_brand":
         if not SAFE_BRAND.match(txt):

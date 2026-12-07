@@ -270,7 +270,7 @@ jobs:
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
           if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            CAP=$(printf '✅ Order Smali Patcher #%s SELESAI!\nAndroid API: %s | Mode: %s\nPatch: %s\n\nCara pasang: Flash ZIP ini lewat Magisk / KernelSU / APatch → Reboot.\n⚠️ Selalu siapkan akses disable modul (KSU/TWRP/Safe Mode) sebelum reboot.' \
+            CAP=$(printf '✅ Order Smali Patcher #%s SELESAI!\nAndroid API: %s | Mode: %s\nPatch: %s\n\nCara pasang: Flash ZIP ini lewat Magisk / KernelSU / APatch → Reboot.\n🛡️ Anti-Bootloop (Systemless Revert):\n1. KSU/APatch: tekan Vol Down 3x saat boot (Safe Mode)\n2. TWRP: hapus /data/adb/modules/smalipatcher_reborn lalu reboot.' \
               "$ORDER_ID" "$API" "$DEODEX_MODE" "$PATCHES")
             curl -fsS -F "chat_id=${CHAT_ID}" \
               -F "document=@${OUTZIP}" \
