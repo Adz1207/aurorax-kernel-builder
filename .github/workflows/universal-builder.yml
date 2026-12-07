@@ -78,6 +78,7 @@ jobs:
 
       - name: Install Dependencies & ZyC Clang
         run: |
+          echo "START_TS=$(date +%s)" >> $GITHUB_ENV
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex \
             libssl-dev libelf-dev python2 python3 zip jq git
@@ -295,8 +296,10 @@ jobs:
           if [ -n "$TESTI_CHAT" ] && [ -n "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
             CID="${{ github.event.inputs.chat_id }}"
             MASK_ID="${CID:0:4}***${CID: -3}"
-            TMSG=$(printf '✅ ORDER SELESAI & TERKIRIM!\n\n• Order: #%s\n• Layanan: Recompile Kernel (%s | %s | %s)\n• Pemesan: ID %s\n• File: %s\n• Status: Sukses 100%% & terkirim otomatis ke pemesan ⚡' \
-              "${{ github.event.inputs.order_id }}" "$CODE" "${{ github.event.inputs.mode }}" "${{ github.event.inputs.brand }}" "$MASK_ID" "$OUTZIP")
+            ELAPSED=$(( $(date +%s) - ${START_TS:-$(date +%s)} ))
+            DUR="$((ELAPSED / 60))m $((ELAPSED % 60))d"
+            TMSG=$(printf '✅ ORDER SELESAI & TERKIRIM!\n\n• Order: #%s\n• Layanan: Recompile Kernel (%s | %s | %s)\n• Pemesan: ID %s\n• Durasi Build: %s\n• File: %s\n• Status: Sukses 100%% & terkirim otomatis ⚡' \
+              "${{ github.event.inputs.order_id }}" "$CODE" "${{ github.event.inputs.mode }}" "${{ github.event.inputs.brand }}" "$MASK_ID" "$DUR" "$OUTZIP")
             curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
               -d "chat_id=${TESTI_CHAT}" \
               --data-urlencode "text=$TMSG" >/dev/null

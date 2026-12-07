@@ -391,8 +391,12 @@ def inspect_boot_bytes(raw: bytes) -> dict:
     except Exception as e:
         return {"ok": False, "error": f"Gagal dekompresi kernel: {e}"}
 
-    m = re.search(rb"Linux version ([^\x00\n]{5,220})", img)
-    banner = m.group(1).decode("utf-8", errors="replace") if m else "Tidak terdeteksi"
+    banner = "Tidak terdeteksi"
+    for m in re.finditer(rb"Linux version ([^\x00\n]{5,220})", img):
+        s = m.group(1).decode("utf-8", errors="replace")
+        if "%s" not in s:
+            banner = s
+            break
     vm = re.match(r"(\d+)\.(\d+)\.(\d+)", banner)
     ver_tuple = (int(vm.group(1)), int(vm.group(2))) if vm else (0, 0)
 
@@ -1174,7 +1178,6 @@ def start_smali_order(oid: str, override_quota: bool = False) -> tuple[bool, str
         record_gh_usage("smali", oid, EST_MIN_SMALI)
         db.execute("UPDATE smali_orders SET status='patching' WHERE order_id=?", (oid,))
         db.commit()
-        post_channel_testi("🔥 ORDER DITERIMA & DIPROSES", oid, uid, f"Smali Patcher (API {api})", "Sedang diproses otomatis 24/7 ⚡")
         return True, "started"
     return False, f"http:{code}"
 
@@ -1199,7 +1202,6 @@ def start_gki_finasu_order(oid: str, override_quota: bool = False) -> tuple[bool
         record_gh_usage("gki", oid, EST_MIN_GKI)
         db.execute("UPDATE gki_finasu_orders SET status='building' WHERE order_id=?", (oid,))
         db.commit()
-        post_channel_testi("🔥 ORDER DITERIMA & DIPROSES", oid, uid, f"GKI FinaSU Built-in ({gki_branch} | {brand})", "Sedang di-compile otomatis 24/7 ⚡")
         return True, "started"
     return False, f"http:{code}"
 
@@ -1270,7 +1272,6 @@ def process_queue_once(override_quota: bool = False) -> bool:
         record_gh_usage("build", oid, EST_MIN_BUILD)
         db.execute("UPDATE orders_v3 SET status='building' WHERE order_id=?", (oid,))
         db.commit()
-        post_channel_testi("🔥 ORDER DITERIMA & DIPROSES", oid, uid, f"Recompile Kernel ({label} | {mode.upper()} | {brand})", "Sedang di-compile otomatis 24/7 ⚡")
         bot.send_message(
             chat_id,
             f"Build Order *#{oid}* ({label} | {mode.upper()} | {brand}) mulai berjalan di GitHub Actions (±10–15 menit). File ZIP akan dikirim otomatis ke sini.",
