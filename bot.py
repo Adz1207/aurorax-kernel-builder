@@ -234,6 +234,89 @@ pending_candidates = {}
 fce_lock = threading.Lock()
 
 
+def decompress_lz4_block(blk: bytes, history: bytearray) -> bytes:
+    out = bytearray()
+    bp = 0
+    blen = len(blk)
+    while bp < blen:
+        tok = blk[bp]
+        bp += 1
+        ll = tok >> 4
+        if ll == 15:
+            while bp < blen:
+                b = blk[bp]
+                bp += 1
+                ll += b
+                if b != 255:
+                    break
+        out.extend(blk[bp : bp + ll])
+        bp += ll
+        if bp >= blen or bp + 2 > blen:
+            break
+        off = struct.unpack_from("<H", blk, bp)[0]
+        bp += 2
+        ml = (tok & 0x0F) + 4
+        if (tok & 0x0F) == 15:
+            while bp < blen:
+                b = blk[bp]
+                bp += 1
+                ml += b
+                if b != 255:
+                    break
+        cur_len = len(out)
+        if off <= cur_len:
+            start = cur_len - off
+            if off >= ml:
+                out.extend(out[start : start + ml])
+            else:
+                for i in range(ml):
+                    out.append(out[start + i])
+        else:
+            hist_off = len(history) - (off - cur_len)
+            for i in range(ml):
+                if hist_off + i < len(history):
+                    out.append(history[hist_off + i])
+                else:
+                    out.append(out[i - (len(history) - hist_off)])
+    return bytes(out)
+
+
+def decompress_lz4_frame_file(in_path: str, out_path: str):
+    if shutil.which("lz4"):
+        proc = subprocess.run(["lz4", "-d", "-f", in_path, out_path], capture_output=True, text=True, timeout=60)
+        if proc.returncode == 0 and os.path.exists(out_path):
+            return
+    with open(in_path, "rb") as fin, open(out_path, "wb") as fout:
+        if fin.read(4) != b"\x04\x22\x4d\x18":
+            raise ValueError("Bukan file LZ4 Samsung (.lz4) yang valid.")
+        flg, _ = struct.unpack("<BB", fin.read(2))
+        b_indep = bool((flg >> 5) & 1)
+        b_cksum = bool((flg >> 4) & 1)
+        if (flg >> 3) & 1:
+            fin.read(8)
+        if flg & 1:
+            fin.read(4)
+        fin.read(1)
+        history = bytearray()
+        while True:
+            hdr = fin.read(4)
+            if len(hdr) < 4:
+                break
+            raw_sz = struct.unpack("<I", hdr)[0]
+            if raw_sz == 0:
+                break
+            uncompressed = bool(raw_sz & 0x80000000)
+            data = fin.read(raw_sz & 0x7FFFFFFF)
+            if b_cksum:
+                fin.read(4)
+            chunk = data if uncompressed else decompress_lz4_block(data, history)
+            fout.write(chunk)
+            if not b_indep:
+                history.extend(chunk)
+                if len(history) > 65536:
+                    del history[:-65536]
+
+
 def decompress_lz4_legacy(data: bytes) -> bytes:
     pos = 4
     out = bytearray()
@@ -2140,6 +2223,7 @@ def ask_extract_part(chat_id: int, msg_id: int = None):
         InlineKeyboardButton("dtbo.img", callback_data="expart:dtbo.img"),
     )
     kb.add(InlineKeyboardButton("vbmeta.img", callback_data="expart:vbmeta.img"))
+    kb.add(InlineKeyboardButton("🗜️ Extract .lz4 → .img (Samsung — Gratis)", callback_data="tool:extractlz4"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = (
         f"📦 *Extract Partisi dari Link ROM `.zip`* (`Rp{PRICE_EXTRACT:,}`)\n"
@@ -2161,6 +2245,41 @@ def ask_extract_part(chat_id: int, msg_id: int = None):
 def cmd_extract(msg):
     user_state.pop(msg.from_user.id, None)
     ask_extract_part(msg.chat.id)
+
+
+@bot.message_handler(commands=["lz4"])
+def cmd_lz4(msg):
+    if msg.chat.type == "private" and not is_user_subscribed(msg.from_user.id):
+        ftext, fkb = build_fsub_prompt()
+        return bot.send_message(msg.chat.id, ftext, parse_mode="Markdown", reply_markup=fkb)
+    user_state[msg.from_user.id] = {"step": "wait_lz4_file"}
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    bot.reply_to(
+        msg,
+        "🗜️ *Extract `.lz4` → `.img` (Khusus Samsung — GRATIS)*\n\n"
+        "Kirim file `.lz4` dari firmware Samsung (contoh: `boot.img.lz4`, `init_boot.img.lz4`, `vbmeta.img.lz4`, maks 65 MB) langsung ke chat ini.\n"
+        "Bot akan otomatis meng-extract menjadi `.img` siap pakai + langsung mengecek status `boot.img`!",
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:extractlz4")
+def cb_extractlz4(c):
+    user_state[c.from_user.id] = {"step": "wait_lz4_file"}
+    bot.answer_callback_query(c.id)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:extract"))
+    bot.edit_message_text(
+        "🗜️ *Extract `.lz4` → `.img` (Khusus Samsung — GRATIS)*\n\n"
+        "Kirim file `.lz4` dari firmware Samsung (contoh: `boot.img.lz4`, `init_boot.img.lz4`, `vbmeta.img.lz4`, maks 65 MB) langsung ke chat ini.\n"
+        "Bot akan otomatis meng-extract menjadi `.img` siap pakai + langsung mengecek status `boot.img`!",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "tool:extract")
@@ -2681,6 +2800,56 @@ def handle_document(msg):
             "smali_price": smali_price,
         }
         return ask_smali_api(wait_m.chat.id, fsize / 1024 / 1024, wait_m.message_id)
+
+    if fname.endswith(".lz4") or (st and st.get("step") == "wait_lz4_file"):
+        if not fname.endswith(".lz4"):
+            return bot.reply_to(msg, "File harus berekstensi `.lz4` (contoh: `boot.img.lz4`).", parse_mode="Markdown")
+        if doc.file_size and doc.file_size > 65 * 1024 * 1024:
+            return bot.reply_to(msg, "File `.lz4` terlalu besar (> 65 MB).", parse_mode="Markdown")
+        wait_m = bot.reply_to(msg, f"Meng-extract `{doc.file_name}` menjadi `.img`...", parse_mode="Markdown")
+        tmp_dir = tempfile.mkdtemp(prefix="lz4_")
+        in_p = os.path.join(tmp_dir, doc.file_name or "file.img.lz4")
+        out_name = (doc.file_name or "boot.img.lz4")[:-4]
+        if not out_name.endswith(".img"):
+            out_name += ".img"
+        out_p = os.path.join(tmp_dir, out_name)
+        try:
+            if doc.file_size and doc.file_size > 19 * 1024 * 1024:
+                raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=70 * 1024 * 1024)
+            else:
+                fi = bot.get_file(doc.file_id)
+                raw = bot.download_file(fi.file_path)
+            with open(in_p, "wb") as f:
+                f.write(raw)
+            decompress_lz4_frame_file(in_p, out_p)
+            fsize = os.path.getsize(out_p)
+            cap = f"✅ Extract `{doc.file_name}` selesai!\nFile: `{out_name}` ({fsize/1024/1024:.2f} MB)"
+            if fsize > 49 * 1024 * 1024:
+                send_large_via_telethon(msg.chat.id, out_p, cap)
+            else:
+                with open(out_p, "rb") as f:
+                    bot.send_document(msg.chat.id, f, caption=cap, parse_mode="Markdown")
+            # Auto-scan if it's an Android boot.img!
+            with open(out_p, "rb") as f:
+                head24 = f.read(25165824)
+            if head24[:8] == b"ANDROID!":
+                res = inspect_boot_bytes(head24)
+                kb = InlineKeyboardMarkup()
+                if res["ok"]:
+                    user_state[uid] = {"step": "scanned", "scanned_banner": res["banner"][:150]}
+                    if res["ver_tuple"] < (5, 10):
+                        kb.add(InlineKeyboardButton("🚀 Lanjut Order Recompile (Pakai Info Ini)", callback_data="fromscan:order"))
+                    elif res["ver_tuple"] >= (5, 10):
+                        kb.add(InlineKeyboardButton("🔥 Order FinaSU Built-in (GKI 5.10–6.12)", callback_data="tool:gkifinasu"))
+                kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+                bot.edit_message_text(format_scan_report(res), wait_m.chat.id, wait_m.message_id, parse_mode="Markdown", reply_markup=kb)
+            else:
+                bot.edit_message_text(f"✅ Berhasil extract `{out_name}` (`{fsize/1024/1024:.2f} MB`)!", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+        except Exception as e:
+            bot.edit_message_text(f"Gagal extract `.lz4`: `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        return
 
     if not (st and st.get("step") == "wait_boot_scan") and not fname.endswith((".img", ".win", ".zip")):
         return
