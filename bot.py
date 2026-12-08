@@ -277,6 +277,7 @@ user_state = {}
 pending_candidates = {}
 fce_lock = threading.Lock()
 lz4_lock = threading.Lock()
+wallet_lock = threading.Lock()
 
 
 def decompress_lz4_block(blk: bytes, history: bytearray) -> bytes:
@@ -2202,6 +2203,36 @@ def brand_admin_cb(c):
     deliver_gki_brand_module(oid)
 
 
+def atomic_charge_order(table: str, oid: str, uid: int, w_amt: int, next_status: str = "paid") -> tuple[bool, str]:
+    """Kunci status order & potong saldo secara atomik dalam 1 transaksi (anti double-charge & saldo negatif)."""
+    with wallet_lock:
+        ensure_wallet(uid)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            cur1 = db.execute(
+                f"UPDATE {table} SET status=?, amount=? WHERE order_id=? AND user_id=? AND status='waiting_payment'",
+                (next_status, w_amt, oid, uid),
+            )
+            if cur1.rowcount != 1:
+                db.rollback()
+                return False, "Order tidak valid / sudah dibayar."
+            cur2 = db.execute(
+                "UPDATE wallets SET balance = balance - ? WHERE user_id=? AND balance >= ?",
+                (w_amt, uid, w_amt),
+            )
+            if cur2.rowcount != 1:
+                db.rollback()
+                return False, "Saldo tidak mencukupi."
+            db.commit()
+            return True, "OK"
+        except Exception as e:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            return False, f"Gagal memproses transaksi: {e}"
+
+
 @bot.callback_query_handler(func=lambda c: c.data.startswith("paybal:"))
 def pay_with_balance(c):
     uid = c.from_user.id
@@ -2212,11 +2243,9 @@ def pay_with_balance(c):
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, amt, _ = row
         w_amt = wallet_price(amt)
-        if get_balance(uid) < w_amt:
-            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -w_amt)
-        db.execute("UPDATE orders_v3 SET amount=? WHERE order_id=?", (w_amt, oid))
-        db.commit()
+        ok_pay, err_pay = atomic_charge_order("orders_v3", oid, uid, w_amt, next_status="paid")
+        if not ok_pay:
+            return bot.answer_callback_query(c.id, err_pay)
         user_state.pop(uid, None)
         _, state = enqueue_build(oid)
         bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
@@ -2231,11 +2260,9 @@ def pay_with_balance(c):
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, amt, _ = row
         w_amt = wallet_price(amt)
-        if get_balance(uid) < w_amt:
-            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -w_amt)
-        db.execute("UPDATE extract_orders SET amount=?, status='extracting' WHERE order_id=?", (w_amt, oid))
-        db.commit()
+        ok_pay, err_pay = atomic_charge_order("extract_orders", oid, uid, w_amt, next_status="extracting")
+        if not ok_pay:
+            return bot.answer_callback_query(c.id, err_pay)
         user_state.pop(uid, None)
         bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
         threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
@@ -2245,9 +2272,9 @@ def pay_with_balance(c):
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, amt, _ = row
         w_amt = wallet_price(amt)
-        if get_balance(uid) < w_amt:
-            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -w_amt)
+        ok_pay, err_pay = atomic_charge_order("brand_orders", oid, uid, w_amt, next_status="paid")
+        if not ok_pay:
+            return bot.answer_callback_query(c.id, err_pay)
         user_state.pop(uid, None)
         bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
         deliver_gki_brand_module(oid)
@@ -2260,11 +2287,9 @@ def pay_with_balance(c):
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, jar_source, api, patches, amt, _ = row
         w_amt = wallet_price(amt)
-        if get_balance(uid) < w_amt:
-            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -w_amt)
-        db.execute("UPDATE smali_orders SET amount=? WHERE order_id=?", (w_amt, oid))
-        db.commit()
+        ok_pay, err_pay = atomic_charge_order("smali_orders", oid, uid, w_amt, next_status="paid")
+        if not ok_pay:
+            return bot.answer_callback_query(c.id, err_pay)
         user_state.pop(uid, None)
         ok, state = start_smali_order(oid)
         if ok and state == "quota_hold":
@@ -2283,7 +2308,10 @@ def pay_with_balance(c):
             )
             bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Smali Order #{oid} (API {api} | Rp{w_amt:,}) dari User {uid} mulai diproses.")
         else:
-            add_balance(uid, w_amt)
+            with wallet_lock:
+                db.execute("UPDATE smali_orders SET status='refunded' WHERE order_id=?", (oid,))
+                db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (w_amt, uid))
+                db.commit()
             bot.answer_callback_query(c.id, f"Gagal trigger server ({state}), saldo dikembalikan.")
             bot.send_message(ADMIN_ID, f"[SMALI TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
     elif kind == "gki":
@@ -2295,11 +2323,9 @@ def pay_with_balance(c):
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
         _, chat_id, gki_branch, brand, amt, _ = row
         w_amt = wallet_price(amt)
-        if get_balance(uid) < w_amt:
-            return bot.answer_callback_query(c.id, "Saldo tidak mencukupi.")
-        add_balance(uid, -w_amt)
-        db.execute("UPDATE gki_finasu_orders SET amount=? WHERE order_id=?", (w_amt, oid))
-        db.commit()
+        ok_pay, err_pay = atomic_charge_order("gki_finasu_orders", oid, uid, w_amt, next_status="paid")
+        if not ok_pay:
+            return bot.answer_callback_query(c.id, err_pay)
         user_state.pop(uid, None)
         ok, state = start_gki_finasu_order(oid)
         if ok and state == "quota_hold":
@@ -2318,7 +2344,10 @@ def pay_with_balance(c):
             )
             bot.send_message(ADMIN_ID, f"[BAYAR SALDO] GKI FinaSU Order #{oid} ({gki_branch} | {brand} | Rp{w_amt:,}) dari User {uid} mulai di-build.")
         else:
-            add_balance(uid, w_amt)
+            with wallet_lock:
+                db.execute("UPDATE gki_finasu_orders SET status='refunded' WHERE order_id=?", (oid,))
+                db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (w_amt, uid))
+                db.commit()
             bot.answer_callback_query(c.id, f"Gagal trigger server ({state}), saldo dikembalikan.")
             bot.send_message(ADMIN_ID, f"[GKI FINASU TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
 
@@ -2336,11 +2365,15 @@ def cb_admin_refund(c):
     if not row:
         return bot.answer_callback_query(c.id, "Order tidak ditemukan.")
     uid, chat_id, amt, status = row
-    if status == "refunded":
-        return bot.answer_callback_query(c.id, "Order ini sudah di-refund sebelumnya.", show_alert=True)
-    add_balance(uid, amt)
-    db.execute(f"UPDATE {tbl} SET status='refunded' WHERE order_id=?", (oid,))
-    db.commit()
+    with wallet_lock:
+        ensure_wallet(uid)
+        db.execute("BEGIN IMMEDIATE")
+        cur = db.execute(f"UPDATE {tbl} SET status='refunded' WHERE order_id=? AND status!='refunded'", (oid,))
+        if cur.rowcount != 1:
+            db.rollback()
+            return bot.answer_callback_query(c.id, "Order ini sudah di-refund sebelumnya.", show_alert=True)
+        db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (amt, uid))
+        db.commit()
     try:
         bot.send_message(
             chat_id,
