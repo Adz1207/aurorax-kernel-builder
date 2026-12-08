@@ -146,7 +146,44 @@ DEFAULT_CATALOG = [
     ("rmx2001", "Realme 6 ( RMX2001 )", "realme-mt6785-devs/android_kernel_realme_mt6785", "lineage-24.0", "k85v1_64_k419_defconfig", "Image.gz"),
 ]
 
-db = sqlite3.connect("orders.db", check_same_thread=False)
+db_lock = threading.RLock()
+
+
+class ThreadSafeDB:
+    """Per-thread SQLite connection dengan WAL + busy_timeout + RLock (anti database is locked & cross-thread commit)."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self._local = threading.local()
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.path, timeout=15.0)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=15000")
+            self._local.conn = conn
+        return conn
+
+    def execute(self, sql: str, params=()):
+        with db_lock:
+            return self._conn().execute(sql, params)
+
+    def executemany(self, sql: str, seq):
+        with db_lock:
+            return self._conn().executemany(sql, seq)
+
+    def commit(self):
+        with db_lock:
+            self._conn().commit()
+
+    def rollback(self):
+        with db_lock:
+            self._conn().rollback()
+
+
+db = ThreadSafeDB("orders.db")
 db.execute(
     """CREATE TABLE IF NOT EXISTS catalog(
         codename TEXT PRIMARY KEY,
@@ -277,7 +314,7 @@ user_state = {}
 pending_candidates = {}
 fce_lock = threading.Lock()
 lz4_lock = threading.Lock()
-wallet_lock = threading.Lock()
+wallet_lock = db_lock
 
 
 def decompress_lz4_block(blk: bytes, history: bytearray) -> bytes:
