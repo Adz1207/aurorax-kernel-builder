@@ -12,7 +12,6 @@ import socket
 import sqlite3
 import struct
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -23,14 +22,29 @@ import requests
 import telebot
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton, BotCommand
 
-BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-ADMIN_ID = int(os.environ["KERNEL_ADMIN_ID"])
-GH_REPO = os.environ["GH_BUILDER_REPO"]
-GH_TOKEN = os.environ["GH_BUILDER_TOKEN"]
-QRIS_PATH = os.environ.get("QRIS_PATH", "qris.png")
+BOT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _require_env(name: str) -> str:
+    val = (os.environ.get(name) or "").strip()
+    if not val:
+        raise SystemExit(
+            f"[CONFIG ERROR] Variabel environment wajib '{name}' belum diisi di .env / environment. "
+            "Lengkapi .env (lihat README.md) lalu jalankan ulang bot."
+        )
+    return val
+
+
+BOT_TOKEN = _require_env("TELEGRAM_BOT_TOKEN")
+ADMIN_ID = int(_require_env("KERNEL_ADMIN_ID"))
+GH_REPO = _require_env("GH_BUILDER_REPO")
+GH_TOKEN = _require_env("GH_BUILDER_TOKEN")
+QRIS_PATH = os.environ.get("QRIS_PATH", os.path.join(BOT_DIR, "qris.png"))
 MAX_CONCURRENT_BUILDS = int(os.environ.get("MAX_CONCURRENT_BUILDS", "2"))
 TG_API_ID = int(os.environ.get("TG_API_ID", "0") or "0")
 TG_API_HASH = os.environ.get("TG_API_HASH", "")
+MTPROTO_SESSION_PATH = os.environ.get("MTPROTO_SESSION_PATH", os.path.join(BOT_DIR, "mtproto_bot"))
+FCETOOL_BIN = os.environ.get("FCETOOL_BIN", "")
 
 PRICE_AURORA = 15000
 PRICE_CUSTOM_BRAND = 25000
@@ -795,7 +809,7 @@ def download_large_via_telethon(chat_id: int, message_id: int, max_bytes: int = 
     from telethon import TelegramClient
 
     async def _fetch():
-        client = TelegramClient("/opt/aurorax-kernel-bot/mtproto_bot", TG_API_ID, TG_API_HASH)
+        client = TelegramClient(MTPROTO_SESSION_PATH, TG_API_ID, TG_API_HASH)
         await client.start(bot_token=BOT_TOKEN)
         try:
             m = await client.get_messages(chat_id, ids=message_id)
@@ -819,7 +833,7 @@ def send_large_via_telethon(chat_id: int, file_path: str, caption: str):
     from telethon import TelegramClient
 
     async def _send():
-        client = TelegramClient("/opt/aurorax-kernel-bot/mtproto_bot", TG_API_ID, TG_API_HASH)
+        client = TelegramClient(MTPROTO_SESSION_PATH, TG_API_ID, TG_API_HASH)
         await client.start(bot_token=BOT_TOKEN)
         try:
             await client.send_file(chat_id, file_path, caption=caption, force_document=True)
@@ -1044,7 +1058,7 @@ def run_fcetool_job(oid: str):
         if not is_safe_public_url(rom_url):
             raise ValueError("URL ROM tidak valid / mengarah ke alamat non-publik.")
         bot.send_message(chat_id, f"Order *#{oid}*: sedang mengekstrak `{', '.join(parts)}` dari link ROM...", parse_mode="Markdown")
-        fcetool_bin = shutil.which("fcetool") or "/opt/aurorax-kernel-bot/venv/bin/fcetool"
+        fcetool_bin = FCETOOL_BIN or shutil.which("fcetool") or os.path.join(BOT_DIR, "venv", "bin", "fcetool")
         extracted_files = []
         missing_parts = []
         last_err = ""

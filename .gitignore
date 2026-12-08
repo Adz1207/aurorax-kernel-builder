@@ -1,5 +1,11 @@
 .env
+.env.*
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.session
+*.session-journal
 *.png
 *.jpg
 *.zip
