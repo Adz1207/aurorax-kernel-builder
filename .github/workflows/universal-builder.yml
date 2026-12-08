@@ -65,8 +65,12 @@ on:
         default: ""
         type: string
 
-# Semua input/secret dipetakan ke env supaya aman dari quoting/injection
-# dan tidak perlu ${{ }} di dalam script shell.
+permissions:
+  contents: read
+
+# Hanya input non-rahasia di env tingkat workflow.
+# Secret (TELEGRAM_BOT_TOKEN, ADMIN_CHAT_ID) HANYA dipakai di job 'deliver'
+# sehingga kode kernel pihak ketiga di job 'build' tidak pernah bisa mengakses secret.
 env:
   REPO: ${{ inputs.repo }}
   BRANCH: ${{ inputs.branch }}
@@ -80,35 +84,34 @@ env:
   ARCH_CHAT: ${{ inputs.archive_chat_id }}
   ARCH_TOPIC: ${{ inputs.archive_topic_id }}
   TESTI_CHAT: ${{ inputs.testi_chat_id }}
-  TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-  ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
-  GH_TOKEN: ${{ github.token }}
-  # Dipakai SAMA di defconfig, olddefconfig, dan compile (Kconfig cc-option konsisten)
   MAKE_ARGS: >-
     ARCH=arm64 O=out CC=clang LLVM=1 LLVM_IAS=1
     CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
     CLANG_TRIPLE=aarch64-linux-gnu-
 
 jobs:
+  # =========================================================================
+  # JOB 1: BUILD (TERISOLASI — TANPA SECRET TELEGRAM)
+  # =========================================================================
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    outputs:
+      outzip: ${{ steps.pkg.outputs.outzip }}
+      krel: ${{ steps.pkg.outputs.krel }}
+      code: ${{ steps.pkg.outputs.code }}
+      today: ${{ steps.pkg.outputs.today }}
+      start_ts: ${{ steps.meta.outputs.start_ts }}
+      diag: ${{ steps.faildiag.outputs.diag }}
     steps:
-      - name: Checkout Target Kernel
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.repo }}
-          ref: ${{ inputs.branch }}
-          fetch-depth: 1
-
-      - name: Preflight Check
+      - name: Record Start & Validate Inputs
+        id: meta
         run: |
-          echo "START_TS=$(date +%s)" >> "$GITHUB_ENV"
-          [ -f Makefile ] || { echo "GAGAL: Makefile kernel tidak ditemukan (repo/branch salah?)"; exit 1; }
+          echo "start_ts=$(date +%s)" >> "$GITHUB_OUTPUT"
           for v in BRAND CODENAME; do
             val="${!v}"
             case "$val" in
-              *[!A-Za-z0-9._-]*) echo "GAGAL: $v hanya boleh huruf/angka . _ -  (nilai: '$val')"; exit 1;;
+              *[!A-Za-z0-9._-]*) echo "GAGAL: $v hanya boleh huruf/angka . _ - (nilai: '$val')"; exit 1;;
             esac
           done
 
@@ -120,8 +123,12 @@ jobs:
             u-boot-tools device-tree-compiler \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Resolve ZyC Clang Release
-        id: clang
+      # Resolve & cache Clang SEBELUM checkout repo kernel pihak ketiga
+      # agar kode kernel tidak bisa meracuni cache Clang.
+      - name: Resolve ZyC Clang & KSUN Release
+        id: tools
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           JSON=$(curl -fsSL --retry 5 --retry-all-errors \
@@ -130,24 +137,35 @@ jobs:
           URL=$(echo "$JSON" | jq -r '[.assets[] | select(.name | test("\\.tar\\.(gz|xz)$"))][0].browser_download_url // empty')
           TAG=$(echo "$JSON" | jq -r '.tag_name // "unknown"')
           [ -n "$URL" ] || { echo "GAGAL: asset tar clang tidak ditemukan di release terbaru"; exit 1; }
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          KSUN_TAG=$(curl -fsS --retry 3 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/KernelSU-Next/KernelSU-Next/releases/latest | jq -r '.tag_name // "dev"' || echo dev)
+          echo "clang_url=$URL" >> "$GITHUB_OUTPUT"
+          echo "clang_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ksun_tag=$KSUN_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Clang
+      - name: Restore Clang Cache
         id: clang-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/clang
-          key: zyc-clang-${{ steps.clang.outputs.tag }}
+          key: zyc-clang-${{ steps.tools.outputs.clang_tag }}
 
       - name: Download Clang
         if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/clang"
-          curl -fL --retry 5 --retry-all-errors "${{ steps.clang.outputs.url }}" -o clang.tar
+          curl -fL --retry 5 --retry-all-errors "${{ steps.tools.outputs.clang_url }}" -o clang.tar
           tar -xf clang.tar -C "$HOME/clang"
           rm -f clang.tar
+
+      - name: Save Clang Cache (Before Untrusted Kernel Code)
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/clang
+          key: zyc-clang-${{ steps.tools.outputs.clang_tag }}
 
       - name: Verify Clang
         run: |
@@ -159,7 +177,21 @@ jobs:
           clang --version | head -n1
           command -v ld.lld >/dev/null || { echo "GAGAL: ld.lld tidak ada di toolchain"; exit 1; }
 
+      - name: Checkout Target Kernel
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Preflight Kernel Source
+        run: |
+          [ -f Makefile ] || { echo "GAGAL: Makefile kernel tidak ditemukan (repo/branch salah?)" | tee -a build.log; exit 1; }
+
       - name: Auto-Patch 4.19 & Integrate Mode
+        env:
+          KSUN_TAG: ${{ steps.tools.outputs.ksun_tag }}
         run: |
           set -o pipefail
           exec > >(tee -a build.log) 2>&1
@@ -178,11 +210,9 @@ jobs:
           if [ "$MODE" = "ksun" ]; then
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
             KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
-            LATEST_TAG=$(curl -fsS --retry 3 --retry-all-errors -H "Authorization: Bearer $GH_TOKEN" \
-              https://api.github.com/repos/KernelSU-Next/KernelSU-Next/releases/latest | jq -r '.tag_name // "dev"' || echo dev)
             if [ "${KMAJ:-4}" -gt 5 ] || { [ "${KMAJ:-4}" -eq 5 ] && [ "${KMIN:-19}" -ge 10 ]; }; then
-              echo "Integrating latest KSUN release ($LATEST_TAG) for GKI ${KMAJ}.${KMIN}..."
-              curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" | bash -s "$LATEST_TAG"
+              echo "Integrating latest KSUN release ($KSUN_TAG) for GKI ${KMAJ}.${KMIN}..."
+              curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" | bash -s "$KSUN_TAG"
             else
               echo "Integrating latest KSUN legacy branch for non-GKI ${KMAJ}.${KMIN}..."
               curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
@@ -191,7 +221,6 @@ jobs:
             if [ -f drivers/kernelsu/compat/kernel_compat.h ]; then
               sed -i 's/KERNEL_VERSION(4, 14, 222)/KERNEL_VERSION(5, 2, 0)/' drivers/kernelsu/compat/kernel_compat.h
             fi
-            # Stub obsolete ksu_handle_devpts in drivers/tty/pty.c for KSUN (handled via LSM hook)
             if [ -f drivers/tty/pty.c ] && grep -q "ksu_handle_devpts" drivers/tty/pty.c; then
               sed -i -E 's/extern[[:space:]]+int[[:space:]]+ksu_handle_devpts\([^;]*\);/static inline int ksu_handle_devpts(struct inode *inode) { return 0; }/' drivers/tty/pty.c
             fi
@@ -237,7 +266,6 @@ jobs:
           """
           if "can_umount(" in s:
               can_umount = ""
-          # 4.19 punya ksys_umount; 4.14 tidak -> fallback ke SYSCALL_DEFINE2(umount
           if "int ksys_umount(" in s:
               anchor = "int ksys_umount("
           elif "SYSCALL_DEFINE2(umount," in s:
@@ -311,7 +339,6 @@ jobs:
               --enable KPROBES \
               --enable EXT4_FS
           fi
-          # Guard empty LITTLE_CPU_MASK / BIG_CPU_MASK (no Kconfig default on some 4.14 trees like Exynos9611 m31/m31s)
           if grep -qE '^CONFIG_LITTLE_CPU_MASK=(""|)$' out/.config; then
             ./scripts/config --file out/.config --set-val LITTLE_CPU_MASK 15
           fi
@@ -335,7 +362,7 @@ jobs:
           fi
           if [ "$MODE" = "ksun" ]; then
             grep -qE '^CONFIG_KSU_(MANUAL_HOOK|KPROBES_HOOK|SYSCALL_TABLE_HOOK)=y' out/.config \
-              || echo "::warning::Tidak ada symbol hook KSU yang aktif setelah olddefconfig (symbol Kconfig mungkin berubah). KSU bisa ter-build tapi tidak berfungsi."
+              || echo "::warning::Tidak ada symbol hook KSU yang aktif setelah olddefconfig."
           fi
 
       - name: Compile Kernel
@@ -343,7 +370,6 @@ jobs:
           set -o pipefail
           export KBUILD_BUILD_USER="$BRAND"
           export KBUILD_BUILD_HOST="Build"
-          # Turunkan error default clang baru (>=15/16) jadi warning untuk source 4.14/4.19
           KCF="-Wno-error -Wno-unknown-warning-option -Wno-error=int-conversion -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=incompatible-pointer-types"
           make -j"$(nproc)" $MAKE_ARGS KCFLAGS="$KCF" "$IMAGE" 2>&1 | tee -a build.log || {
             echo "=== Retry single-thread untuk error yang bersih ==="
@@ -352,6 +378,7 @@ jobs:
           }
 
       - name: Package AnyKernel3
+        id: pkg
         run: |
           BOOT=out/arch/arm64/boot
           IMG="$IMAGE"
@@ -364,7 +391,7 @@ jobs:
               fi
             done
           fi
-          [ -f "$BOOT/$IMG" ] || { echo "GAGAL: image output tidak ditemukan"; ls -la "$BOOT"; exit 1; }
+          [ -f "$BOOT/$IMG" ] || { echo "GAGAL: image output tidak ditemukan" | tee -a build.log; ls -la "$BOOT"; exit 1; }
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
           cp "$BOOT/$IMG" AnyKernel3/
           cat > AnyKernel3/anykernel.sh << EOF
@@ -397,26 +424,59 @@ jobs:
           OUTZIP="AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}.zip"
           (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
           SIZE=$(stat -c%s "$OUTZIP")
-          [ "$SIZE" -gt 1000000 ] || { echo "GAGAL: ZIP terlalu kecil ($SIZE byte), kemungkinan image kosong"; exit 1; }
+          [ "$SIZE" -gt 1000000 ] || { echo "GAGAL: ZIP terlalu kecil ($SIZE byte), kemungkinan image kosong" | tee -a build.log; exit 1; }
           {
-            echo "OUTZIP=$OUTZIP"
-            echo "KREL=$KREL"
-            echo "CODE=$CODE"
-            echo "TODAY=$TODAY"
-          } >> "$GITHUB_ENV"
+            echo "outzip=$OUTZIP"
+            echo "krel=$KREL"
+            echo "code=$CODE"
+            echo "today=$TODAY"
+          } >> "$GITHUB_OUTPUT"
 
-      # Upload artifact DULU sebelum kirim Telegram, supaya ZIP tidak hilang
-      # kalau pengiriman gagal.
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.order_id }}-${{ env.OUTZIP }}
-          path: ${{ env.OUTZIP }}
+          name: ${{ inputs.order_id }}-${{ steps.pkg.outputs.outzip }}
+          path: ${{ steps.pkg.outputs.outzip }}
           retention-days: 14
           if-no-files-found: error
 
+      - name: Capture Failure Diagnostic
+        id: faildiag
+        if: failure()
+        run: |
+          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|can't open file|aborted!|silentoldconfig|No rule to make target|GAGAL:" build.log 2>/dev/null | head -n 4 | cut -c1-140 || true)
+          [ -z "$DIAG" ] && DIAG="Cek log lengkap di tautan GitHub Actions."
+          {
+            echo "diag<<EOF_DIAG"
+            echo "$DIAG"
+            echo "EOF_DIAG"
+          } >> "$GITHUB_OUTPUT"
+
+  # =========================================================================
+  # JOB 2: DELIVER & NOTIFY (HANYA JOB INI YANG MEMEGANG SECRET TELEGRAM)
+  # =========================================================================
+  deliver:
+    needs: build
+    if: always() && !cancelled()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Download Built Artifact
+        if: needs.build.result == 'success' && needs.build.outputs.outzip != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.order_id }}-${{ needs.build.outputs.outzip }}
+
       - name: Deliver to Telegram
-        if: ${{ !cancelled() && env.OUTZIP != '' }}
+        if: needs.build.result == 'success' && needs.build.outputs.outzip != ''
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          OUTZIP: ${{ needs.build.outputs.outzip }}
+          KREL: ${{ needs.build.outputs.krel }}
+          CODE: ${{ needs.build.outputs.code }}
+          TODAY: ${{ needs.build.outputs.today }}
+          START_TS: ${{ needs.build.outputs.start_ts }}
         run: |
           [ -n "$TG_TOKEN" ] || { echo "TELEGRAM_BOT_TOKEN kosong, skip kirim"; exit 0; }
           API="https://api.telegram.org/bot${TG_TOKEN}"
@@ -466,7 +526,6 @@ jobs:
             send_doc "$ARCH_CHAT" "$ACAP" "$ARCH_TOPIC" || echo "::warning::Kirim ke grup arsip gagal"
           fi
 
-          # Testimoni hanya diposting kalau ZIP benar-benar sampai ke pemesan
           if [ -n "$TESTI_CHAT" ] && [ "$USER_OK" = 1 ]; then
             CID="$CHAT_ID"
             MASK_ID="${CID:0:4}***${CID: -3}"
@@ -481,22 +540,26 @@ jobs:
           exit $RC
 
       - name: Notify Admin on Failure
-        if: failure()
+        if: needs.build.result != 'success' || failure()
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          OUTZIP: ${{ needs.build.outputs.outzip }}
+          DIAG: ${{ needs.build.outputs.diag }}
         run: |
           if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$TG_TOKEN" ]; then
             API="https://api.telegram.org/bot${TG_TOKEN}"
             LINK="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            if [ -n "${OUTZIP:-}" ]; then
-              # Build sukses, yang gagal upload/pengiriman -> jangan tawarkan refund
+            if [ "$BUILD_RESULT" = "success" ] && [ -n "$OUTZIP" ]; then
               MSG=$(printf '⚠️ Build OK tapi upload/pengiriman GAGAL Order #%s\n\nZIP ada di Artifacts (cek log):\n%s' "$ORDER_ID" "$LINK")
               curl -s -X POST "$API/sendMessage" \
                 -d "chat_id=$ADMIN_CHAT_ID" \
                 --data-urlencode "text=$MSG" >/dev/null || true
             else
-              DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|can't open file|aborted!|silentoldconfig|No rule to make target|GAGAL:" build.log 2>/dev/null | head -n 4 | cut -c1-140 || true)
-              [ -z "$DIAG" ] && DIAG="Cek log lengkap di tautan GitHub Actions."
+              DTEXT="${DIAG:-Cek log lengkap di tautan GitHub Actions.}"
               MSG=$(printf '❌ Build GAGAL Order #%s (%s / %s)\n\n🔎 Auto-Diagnostic:\n%s\n\nLog: %s' \
-                "$ORDER_ID" "$REPO" "$MODE" "$DIAG" "$LINK")
+                "$ORDER_ID" "$REPO" "$MODE" "$DTEXT" "$LINK")
               KB=$(printf '{"inline_keyboard":[[{"text":"🔧 Perbaiki Error & Re-Queue","callback_data":"fixbuild:%s"}],[{"text":"💸 Refund Otomatis ke Wallet User","callback_data":"refund:build:%s"}]]}' "$ORDER_ID" "$ORDER_ID")
               curl -s -X POST "$API/sendMessage" \
                 -d "chat_id=$ADMIN_CHAT_ID" \
