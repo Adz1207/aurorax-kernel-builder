@@ -123,49 +123,32 @@ jobs:
             u-boot-tools device-tree-compiler \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      # Resolve & cache Clang SEBELUM checkout repo kernel pihak ketiga
-      # agar kode kernel tidak bisa meracuni cache Clang.
-      - name: Resolve ZyC Clang & KSUN Release
-        id: tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          JSON=$(curl -fsSL --retry 5 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            https://api.github.com/repos/ZyCromerZ/Clang/releases/latest)
-          URL=$(echo "$JSON" | jq -r '[.assets[] | select(.name | test("\\.tar\\.(gz|xz)$"))][0].browser_download_url // empty')
-          TAG=$(echo "$JSON" | jq -r '.tag_name // "unknown"')
-          [ -n "$URL" ] || { echo "GAGAL: asset tar clang tidak ditemukan di release terbaru"; exit 1; }
-          KSUN_TAG=$(curl -fsS --retry 3 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            https://api.github.com/repos/KernelSU-Next/KernelSU-Next/releases/latest | jq -r '.tag_name // "dev"' || echo dev)
-          echo "clang_url=$URL" >> "$GITHUB_OUTPUT"
-          echo "clang_tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "ksun_tag=$KSUN_TAG" >> "$GITHUB_OUTPUT"
-
+      # Pinned Clang release & cache SEBELUM checkout repo kernel pihak ketiga
+      # agar tidak bergantung pada /releases/latest & anti-cache poisoning.
       - name: Restore Clang Cache
         id: clang-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/clang
-          key: zyc-clang-${{ steps.tools.outputs.clang_tag }}
+          key: zyc-clang-14.0.6-20261022-release
 
-      - name: Download Clang
+      - name: Download Clang (Pinned)
         if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/clang"
-          curl -fL --retry 5 --retry-all-errors "${{ steps.tools.outputs.clang_url }}" -o clang.tar
-          tar -xf clang.tar -C "$HOME/clang"
-          rm -f clang.tar
+          curl -fL --retry 5 --retry-all-errors \
+            "https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz" \
+            -o clang.tar.gz
+          tar -xzf clang.tar.gz -C "$HOME/clang"
+          rm -f clang.tar.gz
 
       - name: Save Clang Cache (Before Untrusted Kernel Code)
         if: steps.clang-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/clang
-          key: zyc-clang-${{ steps.tools.outputs.clang_tag }}
+          key: zyc-clang-14.0.6-20261022-release
 
       - name: Verify Clang
         run: |
@@ -190,8 +173,6 @@ jobs:
           [ -f Makefile ] || { echo "GAGAL: Makefile kernel tidak ditemukan (repo/branch salah?)" | tee -a build.log; exit 1; }
 
       - name: Auto-Patch 4.19 & Integrate Mode
-        env:
-          KSUN_TAG: ${{ steps.tools.outputs.ksun_tag }}
         run: |
           set -o pipefail
           exec > >(tee -a build.log) 2>&1
@@ -211,11 +192,11 @@ jobs:
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
             KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
             if [ "${KMAJ:-4}" -gt 5 ] || { [ "${KMAJ:-4}" -eq 5 ] && [ "${KMIN:-19}" -ge 10 ]; }; then
-              echo "Integrating latest KSUN release ($KSUN_TAG) for GKI ${KMAJ}.${KMIN}..."
-              curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" | bash -s "$KSUN_TAG"
+              echo "Integrating pinned KSUN release (v3.4.2) for GKI ${KMAJ}.${KMIN}..."
+              curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/4c706b5938665866ebe16944a481a7b91e3396af/kernel/setup.sh" | bash -s v3.4.2
             else
-              echo "Integrating latest KSUN legacy branch for non-GKI ${KMAJ}.${KMIN}..."
-              curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+              echo "Integrating pinned KSUN legacy commit for non-GKI ${KMAJ}.${KMIN}..."
+              curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a/kernel/setup.sh" | bash -s e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
             fi
             [ -e drivers/kernelsu ] || { echo "GAGAL: integrasi KSUN tidak terpasang (setup.sh gagal / branch berubah)"; exit 1; }
             if [ -f drivers/kernelsu/compat/kernel_compat.h ]; then
@@ -276,7 +257,7 @@ jobs:
           EOF
             fi
           elif [ "$MODE" = "finasu" ]; then
-            curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/main/kernel/setup.sh" | bash -s main
+            curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
           fi
 
       - name: Configure Kernel
@@ -392,7 +373,8 @@ jobs:
             done
           fi
           [ -f "$BOOT/$IMG" ] || { echo "GAGAL: image output tidak ditemukan" | tee -a build.log; ls -la "$BOOT"; exit 1; }
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          mkdir -p AnyKernel3
+          (cd AnyKernel3 && git init -q && git remote add origin https://github.com/osm0sis/AnyKernel3.git && git fetch --depth=1 origin 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1 && git checkout -q FETCH_HEAD)
           cp "$BOOT/$IMG" AnyKernel3/
           cat > AnyKernel3/anykernel.sh << EOF
           ### AnyKernel3 Ramdisk Mod Script

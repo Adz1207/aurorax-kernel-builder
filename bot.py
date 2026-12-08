@@ -2,11 +2,13 @@ import asyncio
 import glob
 import gzip
 import io
+import ipaddress
 import os
 import py_compile
 import random
 import re
 import shutil
+import socket
 import sqlite3
 import struct
 import subprocess
@@ -610,20 +612,58 @@ def inspect_anykernel_zip_bytes(raw: bytes) -> dict:
     }
 
 
+def _is_global_ip(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr)
+        if getattr(ip, "ipv4_mapped", None) is not None:
+            ip = ip.ipv4_mapped
+        return bool(ip.is_global) and not (
+            ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+        )
+    except ValueError:
+        return False
+
+
 def is_safe_public_url(url: str) -> bool:
     try:
         p = urllib.parse.urlparse(url)
-        if p.scheme not in ("http", "https") or not p.hostname:
+        if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
             return False
-        h = p.hostname.lower()
-        blocked = ("localhost", "127.", "10.", "192.168.", "169.254.", "0.0.0.0", "::1")
-        if h in ("localhost",) or any(h.startswith(b) for b in blocked):
+        host = p.hostname.strip(".").lower()
+        if not host or host in ("localhost", "localhost.localdomain"):
             return False
-        if re.match(r"^172\.(1[6-9]|2\d|3[0-1])\.", h):
+        port = p.port or (443 if p.scheme == "https" else 80)
+        if port not in (80, 443, 8080, 8443):
             return False
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if not infos:
+            return False
+        for info in infos:
+            ip_str = info[4][0]
+            if not _is_global_ip(ip_str):
+                return False
         return True
     except Exception:
         return False
+
+
+def safe_http_request(method: str, url: str, max_redirects: int = 5, **kwargs):
+    """Jalankan HTTP request dengan validasi SSRF di setiap lompatan redirect."""
+    cur_url = url
+    kwargs.pop("allow_redirects", None)
+    for _ in range(max_redirects + 1):
+        if not is_safe_public_url(cur_url):
+            raise ValueError("URL atau target redirect mengarah ke alamat non-publik / tidak diizinkan.")
+        resp = requests.request(method, cur_url, allow_redirects=False, **kwargs)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            loc = resp.headers.get("Location")
+            resp.close()
+            if not loc:
+                return resp, cur_url
+            cur_url = urllib.parse.urljoin(cur_url, loc)
+            continue
+        return resp, cur_url
+    raise ValueError("Terlalu banyak redirect pada URL.")
 
 
 def format_scan_report(res: dict) -> str:
@@ -858,10 +898,11 @@ def _pb_parse_payload_partitions(manifest: bytes) -> set:
 
 
 def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
-    """Validasi cepat via HTTP Range: cek apakah link valid .zip & partisi tersedia di payload.bin / ZIP."""
-    fallback = {"ok": True, "checked": False, "valid_parts": list(wanted_parts), "missing_parts": [], "available_sample": []}
+    """Validasi cepat via HTTP Range (anti-SSRF per redirect): cek link valid .zip & partisi tersedia."""
+    fallback = {"ok": True, "checked": False, "valid_parts": list(wanted_parts), "missing_parts": [], "available_sample": [], "final_url": url}
     try:
-        r0 = requests.get(url, headers={"Range": "bytes=0-3"}, timeout=12, allow_redirects=True)
+        r0, safe_url = safe_http_request("GET", url, headers={"Range": "bytes=0-3"}, timeout=12)
+        fallback["final_url"] = safe_url
         if r0.status_code >= 400:
             return {"ok": False, "error": f"Link tidak dapat diakses (HTTP {r0.status_code})."}
         head = r0.content[:4]
@@ -882,7 +923,7 @@ def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
 
         tail_sz = min(total_size, 262144)
         tail_start = total_size - tail_sz
-        rt = requests.get(url, headers={"Range": f"bytes={tail_start}-{total_size - 1}"}, timeout=15, allow_redirects=True)
+        rt, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={tail_start}-{total_size - 1}"}, timeout=15)
         if rt.status_code not in (200, 206):
             return fallback
         tail = rt.content
@@ -899,7 +940,7 @@ def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
                     if tail[rel : rel + 4] == b"PK\x06\x06":
                         cd_size, cd_offset = struct.unpack_from("<QQ", tail, rel + 40)
                 else:
-                    rz64 = requests.get(url, headers={"Range": f"bytes={z64_off}-{z64_off + 55}"}, timeout=12, allow_redirects=True)
+                    rz64, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={z64_off}-{z64_off + 55}"}, timeout=12)
                     if rz64.status_code in (200, 206) and rz64.content[:4] == b"PK\x06\x06" and len(rz64.content) >= 56:
                         cd_size, cd_offset = struct.unpack_from("<QQ", rz64.content, 40)
         if cd_size == 0 or cd_size > 2 * 1024 * 1024:
@@ -907,7 +948,7 @@ def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
         if cd_offset >= tail_start and (cd_offset - tail_start) + cd_size <= len(tail):
             cd_data = tail[cd_offset - tail_start : cd_offset - tail_start + cd_size]
         else:
-            rcd = requests.get(url, headers={"Range": f"bytes={cd_offset}-{cd_offset + cd_size - 1}"}, timeout=15, allow_redirects=True)
+            rcd, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={cd_offset}-{cd_offset + cd_size - 1}"}, timeout=15)
             if rcd.status_code not in (200, 206):
                 return fallback
             cd_data = rcd.content
@@ -933,7 +974,6 @@ def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
                     hid, hsz = struct.unpack_from("<HH", cd_data, ep)
                     ep += 4
                     if hid == 0x0001 and ep + hsz <= ex_end:
-                        # ZIP64 extra field: uncomp_sz, comp_sz, local_hdr_offset
                         vals = []
                         for off_i in range(0, hsz, 8):
                             if off_i + 8 <= hsz:
@@ -956,15 +996,15 @@ def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
 
         if payload_entry is not None and payload_entry[0] == 0:
             loc_off = payload_entry[1]
-            rlh = requests.get(url, headers={"Range": f"bytes={loc_off}-{loc_off + 511}"}, timeout=15, allow_redirects=True)
+            rlh, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={loc_off}-{loc_off + 511}"}, timeout=15)
             if rlh.status_code in (200, 206) and rlh.content[:4] == b"PK\x03\x04" and len(rlh.content) >= 30:
                 lfn, lex = struct.unpack_from("<HH", rlh.content, 26)
                 p_start = loc_off + 30 + lfn + lex
-                rp_hdr = requests.get(url, headers={"Range": f"bytes={p_start}-{p_start + 23}"}, timeout=12, allow_redirects=True)
+                rp_hdr, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={p_start}-{p_start + 23}"}, timeout=12)
                 if rp_hdr.status_code in (200, 206) and rp_hdr.content[:4] == b"CrAU" and len(rp_hdr.content) >= 24:
                     manifest_sz = struct.unpack_from(">Q", rp_hdr.content, 12)[0]
                     if 0 < manifest_sz <= 2 * 1024 * 1024:
-                        rm = requests.get(url, headers={"Range": f"bytes={p_start + 24}-{p_start + 24 + manifest_sz - 1}"}, timeout=18, allow_redirects=True)
+                        rm, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={p_start + 24}-{p_start + 24 + manifest_sz - 1}"}, timeout=18)
                         if rm.status_code in (200, 206):
                             available.update(_pb_parse_payload_partitions(rm.content))
 
@@ -979,7 +1019,10 @@ def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
             "valid_parts": valid,
             "missing_parts": missing,
             "available_sample": sorted(p for p in available if p in ALLOWED_PARTS) or sorted(available)[:12],
+            "final_url": safe_url,
         }
+    except ValueError as ve:
+        return {"ok": False, "error": str(ve)}
     except Exception:
         return fallback
 
@@ -996,6 +1039,10 @@ def run_fcetool_job(oid: str):
     tmp_dir = tempfile.mkdtemp(prefix=f"fce_{oid}_")
     t0 = time.time()
     try:
+        # Re-validasi SSRF & resolve redirect sebelum diproses fcetool
+        _, rom_url = safe_http_request("HEAD", rom_url, timeout=12)
+        if not is_safe_public_url(rom_url):
+            raise ValueError("URL ROM tidak valid / mengarah ke alamat non-publik.")
         bot.send_message(chat_id, f"Order *#{oid}*: sedang mengekstrak `{', '.join(parts)}` dari link ROM...", parse_mode="Markdown")
         fcetool_bin = shutil.which("fcetool") or "/opt/aurorax-kernel-bot/venv/bin/fcetool"
         extracted_files = []
@@ -2405,10 +2452,17 @@ def cb_admin_refund(c):
     with wallet_lock:
         ensure_wallet(uid)
         db.execute("BEGIN IMMEDIATE")
-        cur = db.execute(f"UPDATE {tbl} SET status='refunded' WHERE order_id=? AND status!='refunded'", (oid,))
+        cur = db.execute(
+            f"UPDATE {tbl} SET status='refunded' WHERE order_id=? AND status IN ('paid','queued','building','extracting','quota_hold','failed')",
+            (oid,),
+        )
         if cur.rowcount != 1:
             db.rollback()
-            return bot.answer_callback_query(c.id, "Order ini sudah di-refund sebelumnya.", show_alert=True)
+            return bot.answer_callback_query(
+                c.id,
+                f"Order tidak bisa di-refund (status: {status} — hanya order yang sudah dibayar/gagal).",
+                show_alert=True,
+            )
         db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (amt, uid))
         db.commit()
     try:
@@ -4138,7 +4192,7 @@ def handle_text(msg):
             return bot.reply_to(msg, "Kirim file `services.jar` langsung ke chat ini atau link HTTP/HTTPS publik yang valid.", parse_mode="Markdown")
         size_mb = 0.0
         try:
-            hr = requests.head(url, allow_redirects=True, timeout=8)
+            hr, url = safe_http_request("HEAD", url, timeout=8)
             cl = int(hr.headers.get("Content-Length", "0") or "0")
             ctype = (hr.headers.get("Content-Type") or "").lower()
             if cl > 0 and "text/html" not in ctype:
@@ -4257,7 +4311,7 @@ def handle_text(msg):
             return bot.reply_to(msg, "Kirim file `boot.img` (<= 20 MB) atau link HTTP/HTTPS publik yang valid.", parse_mode="Markdown")
         wait_m = bot.reply_to(msg, "Mengunduh header `boot.img` & memeriksa...", parse_mode="Markdown")
         try:
-            r = requests.get(url, headers={"Range": "bytes=0-25165823"}, stream=True, timeout=20)
+            r, _ = safe_http_request("GET", url, headers={"Range": "bytes=0-25165823"}, stream=True, timeout=20)
             buf = bytearray()
             for chunk in r.iter_content(chunk_size=131072):
                 buf.extend(chunk)

@@ -47,6 +47,9 @@ on:
         default: ""
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -57,16 +60,36 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h
 
-      - name: Install Dependencies & ZyC Clang
+      - name: Install Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
             libssl-dev libelf-dev lz4 python3 zip jq git
-          mkdir -p $HOME/clang
-          URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases/latest | jq -r '.assets[0].browser_download_url')
-          curl -fL "$URL" -o clang.tar.gz
-          tar -xzf clang.tar.gz -C $HOME/clang
+
+      - name: Restore Clang Cache
+        id: clang-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/clang
+          key: zyc-clang-14.0.6-20261022-release
+
+      - name: Download ZyC Clang (Pinned)
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/clang"
+          curl -fL --retry 5 --retry-all-errors \
+            "https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz" \
+            -o clang.tar.gz
+          tar -xzf clang.tar.gz -C "$HOME/clang"
           rm -f clang.tar.gz
+
+      - name: Save Clang Cache
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/clang
+          key: zyc-clang-14.0.6-20261022-release
 
       - name: Clone Official AOSP GKI Kernel & Integrate FinaSU Built-in
         env:
@@ -76,7 +99,7 @@ jobs:
           cd kernel
           rm -f localversion*
           printf '' > .scmversion
-          curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/main/kernel/setup.sh" | bash -s main
+          curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
 
       - name: Configure & Build GKI Kernel (FinaSU Built-in)
         env:
@@ -127,7 +150,8 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          mkdir -p AnyKernel3
+          (cd AnyKernel3 && git init -q && git remote add origin https://github.com/osm0sis/AnyKernel3.git && git fetch --depth=1 origin 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1 && git checkout -q FETCH_HEAD)
           cp kernel/out/arch/arm64/boot/Image AnyKernel3/Image
           cat << EOF > AnyKernel3/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script

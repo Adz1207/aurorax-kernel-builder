@@ -33,6 +33,9 @@ on:
         default: ""
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   patch:
     runs-on: ubuntu-22.04
@@ -43,18 +46,16 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install Dependencies & SmaliPatcherReborn CLI
+      - name: Install Dependencies & SmaliPatcherReborn CLI (Pinned + SHA256)
         run: |
+          set -euo pipefail
           echo "START_TS=$(date +%s)" >> $GITHUB_ENV
           sudo apt-get update
           sudo apt-get install -y curl jq unzip zip python3
           mkdir -p spr work
-          REL_URL=$(curl -s https://api.github.com/repos/saadnahid7/SmaliPatcherReborn/releases/latest \
-            | jq -r '.assets[] | select(.name == "SmaliPatcherReborn-linux-x64.tar.gz") | .browser_download_url' | head -n1)
-          if [ -z "$REL_URL" ] || [ "$REL_URL" = "null" ]; then
-            REL_URL="https://github.com/saadnahid7/SmaliPatcherReborn/releases/download/v0.5.1-dev/SmaliPatcherReborn-linux-x64.tar.gz"
-          fi
-          curl -fL "$REL_URL" -o spr.tar.gz
+          REL_URL="https://github.com/saadnahid7/SmaliPatcherReborn/releases/download/v0.5.1-dev/SmaliPatcherReborn-linux-x64.tar.gz"
+          curl -fL --retry 5 --retry-all-errors "$REL_URL" -o spr.tar.gz
+          echo "d0e27e143e89b5085777a03dd722513a27f4e0007f054cd889e636d1e3566920  spr.tar.gz" | sha256sum -c -
           tar -xzf spr.tar.gz -C spr
           rm -f spr.tar.gz
           BIN=$(find spr -maxdepth 3 -type f -name "SmaliPatcherReborn" | head -n1)
@@ -97,7 +98,7 @@ jobs:
             MAGIC=$(head -c 4 work/input_file 2>/dev/null || true)
             if [ ! -f work/input_file ] || { [ "${MAGIC:0:2}" != "PK" ] && [ "$MAGIC" != "vdex" ]; }; then
               echo "Fallback to gdown..."
-              pip install -q gdown
+              pip install -q gdown==5.2.0
               gdown --fuzzy "$JAR_SOURCE" -O work/input_file
             fi
           else
