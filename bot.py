@@ -21,786 +21,132 @@ import zlib
 import requests
 import telebot
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton, BotCommand
+import hashlib
+import tarfile
 
-BOT_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-def _require_env(name: str) -> str:
-    val = (os.environ.get(name) or "").strip()
-    if not val:
-        raise SystemExit(
-            f"[CONFIG ERROR] Variabel environment wajib '{name}' belum diisi di .env / environment. "
-            "Lengkapi .env (lihat README.md) lalu jalankan ulang bot."
-        )
-    return val
+_BOOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
-BOT_TOKEN = _require_env("TELEGRAM_BOT_TOKEN")
-ADMIN_ID = int(_require_env("KERNEL_ADMIN_ID"))
-GH_REPO = _require_env("GH_BUILDER_REPO")
-GH_TOKEN = _require_env("GH_BUILDER_TOKEN")
-QRIS_PATH = os.environ.get("QRIS_PATH", os.path.join(BOT_DIR, "qris.png"))
-MAX_CONCURRENT_BUILDS = int(os.environ.get("MAX_CONCURRENT_BUILDS", "2"))
-TG_API_ID = int(os.environ.get("TG_API_ID", "0") or "0")
-TG_API_HASH = os.environ.get("TG_API_HASH", "")
-MTPROTO_SESSION_PATH = os.environ.get("MTPROTO_SESSION_PATH", os.path.join(BOT_DIR, "mtproto_bot"))
-FCETOOL_BIN = os.environ.get("FCETOOL_BIN", "")
+def _ensure_aurorax_package():
+    """Auto-sync modul aurorax/ dari GitHub tarball jika belum ada (transisi mulus /updatebot tanpa SSH)."""
+    pkg_init = os.path.join(_BOOT_DIR, "aurorax", "__init__.py")
+    if os.path.isfile(pkg_init):
+        return
+    repo = (os.environ.get("GH_BUILDER_REPO") or "").strip()
+    tok = (os.environ.get("GH_BUILDER_TOKEN") or "").strip()
+    if not repo or not tok:
+        return
+    r = requests.get(
+        f"https://api.github.com/repos/{repo}/tarball/main",
+        headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"},
+        timeout=30,
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"Auto-bootstrap aurorax/ gagal (HTTP {r.status_code})")
+    tmp_dir = tempfile.mkdtemp(prefix="aurorax_boot_")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tf:
+            for m in tf.getmembers():
+                parts = m.name.split("/", 1)
+                if len(parts) == 2 and parts[1].startswith("aurorax/") and m.isfile() and parts[1].endswith(".py"):
+                    rel = parts[1]
+                    out_p = os.path.join(tmp_dir, rel)
+                    os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                    with tf.extractfile(m) as src_f, open(out_p, "wb") as dst_f:
+                        dst_f.write(src_f.read())
+                    py_compile.compile(out_p, doraise=True)
+        src_pkg = os.path.join(tmp_dir, "aurorax")
+        dst_pkg = os.path.join(_BOOT_DIR, "aurorax")
+        if os.path.isdir(src_pkg):
+            shutil.copytree(src_pkg, dst_pkg, dirs_exist_ok=True)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
-PRICE_AURORA = 15000
-PRICE_CUSTOM_BRAND = 25000
-PRICE_SAMSUNG_AURORA = 25000
-PRICE_SAMSUNG_CUSTOM = 35000
-PRICE_EXTRACT = 5000
-PRICE_EXTRACT_BUNDLE_ADD = 2000
-PRICE_GKI_BRAND = 5000
-PRICE_SMALI = 15000
-PRICE_SMALI_DEODEX = 20000
-PRICE_PRIORITY = 10000
-WALLET_DISCOUNT = 2000
-REFERRAL_PCT = 10
-EST_MIN_BUILD = 15
-EST_MIN_SMALI = 2
-EST_MIN_GKI = 18
-DEFAULT_MONTHLY_LIMIT_MIN = 1900
-DEFAULT_DAILY_LIMIT_MIN = 0
-GKI_FINASU_BRANCHES = [
-    ("android12-5.10-lts", "Android 12 — Kernel 5.10 GKI"),
-    ("android13-5.10-lts", "Android 13 — Kernel 5.10 GKI"),
-    ("android13-5.15-lts", "Android 13 — Kernel 5.15 GKI"),
-    ("android14-5.15-lts", "Android 14 — Kernel 5.15 GKI"),
-    ("android14-6.1-lts", "Android 14 — Kernel 6.1 GKI"),
-    ("android15-6.6-lts", "Android 15 — Kernel 6.6 GKI"),
-    ("android16-6.12-lts", "Android 16 — Kernel 6.12 GKI"),
-]
-ALLOWED_PARTS = (
-    "boot.img",
-    "init_boot.img",
-    "vendor_boot.img",
-    "vendor_kernel_boot.img",
-    "dtbo.img",
-    "recovery.img",
-    "vbmeta.img",
-    "vbmeta_system.img",
-    "vbmeta_vendor.img",
+
+_ensure_aurorax_package()
+
+from aurorax.config import (  # noqa: E402
+    BOT_DIR,
+    BOT_TOKEN,
+    ADMIN_ID,
+    GH_REPO,
+    GH_TOKEN,
+    QRIS_PATH,
+    MAX_CONCURRENT_BUILDS,
+    TG_API_ID,
+    TG_API_HASH,
+    MTPROTO_SESSION_PATH,
+    FCETOOL_BIN,
+    PRICE_AURORA,
+    PRICE_CUSTOM_BRAND,
+    PRICE_SAMSUNG_AURORA,
+    PRICE_SAMSUNG_CUSTOM,
+    PRICE_EXTRACT,
+    PRICE_EXTRACT_BUNDLE_ADD,
+    PRICE_GKI_BRAND,
+    PRICE_SMALI,
+    PRICE_SMALI_DEODEX,
+    PRICE_PRIORITY,
+    WALLET_DISCOUNT,
+    REFERRAL_PCT,
+    EST_MIN_BUILD,
+    EST_MIN_SMALI,
+    EST_MIN_GKI,
+    DEFAULT_MONTHLY_LIMIT_MIN,
+    DEFAULT_DAILY_LIMIT_MIN,
+    GKI_FINASU_BRANCHES,
+    ALLOWED_PARTS,
+    EXTRACT_MAX_PARTS,
+    calc_extract_price,
+    SMALI_PATCHES,
+    SMALI_DEFAULT_PATCHES,
+    SMALI_APIS,
+    SAFE_CODENAME,
+    SAFE_REPO,
+    SAFE_TOKEN,
+    SAFE_BRAND,
+    DEFAULT_CATALOG,
+    PAGE_SIZE,
+    BRAND_GROUPS,
+    classify_device_brand,
 )
-EXTRACT_MAX_PARTS = 5
-
-
-def calc_extract_price(count: int) -> int:
-    if count <= 1:
-        return PRICE_EXTRACT
-    if count <= 3:
-        return PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD
-    return PRICE_EXTRACT + PRICE_EXTRACT_BUNDLE_ADD + (count - 3) * 1000
-SMALI_PATCHES = [
-    ("mock-hide", "Mock Location (Hide)"),
-    ("mock-permission", "Mock App (No Dev Opt)"),
-    ("secure-flag", "Allow Screenshot (FLAG_SECURE)"),
-    ("high-volume", "Disable High Volume Warning"),
-    ("gnss-off", "Disable GNSS Updates"),
-    ("overlay-any", "Allow Overlay Any"),
-]
-SMALI_DEFAULT_PATCHES = ["mock-hide", "mock-permission", "secure-flag"]
-SMALI_APIS = [
-    ("37", "Android 17 (API 37)"),
-    ("36", "Android 16 (API 36)"),
-    ("35", "Android 15 (API 35)"),
-    ("34", "Android 14 (API 34)"),
-    ("33", "Android 13 (API 33)"),
-    ("32", "Android 12L (API 32)"),
-    ("31", "Android 12 (API 31)"),
-    ("30", "Android 11 (API 30)"),
-    ("29", "Android 10 (API 29)"),
-]
-
-SAFE_CODENAME = re.compile(r"^[a-z0-9_-]{2,24}$")
-SAFE_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
-SAFE_BRAND = re.compile(r"^[A-Za-z0-9._-]{2,24}$")
-
-DEFAULT_CATALOG = [
-    ("lavender", "Redmi Note 7 ( lavender )", "pix106/android_kernel_xiaomi_southwest-4.19", "main-dynamic", "lavender_defconfig", "Image.gz-dtb"),
-    ("chime", "Redmi 9T / POCO M3 ( chime )", "greenforce-project/kernel_xiaomi_citrus_sm6115", "qti-perf", "vendor/bengal-perf_defconfig", "Image.gz"),
-    ("fog", "Redmi 10C ( fog )", "asterixiverz/kernel_xiaomi_fog-msm4.19", "4.19", "vendor/fog-perf_defconfig", "Image.gz"),
-    ("spes", "Redmi Note 11 ( spes )", "greenforce-project/kernel_xiaomi_spes_sm6225", "qti-perf", "vendor/bengal-perf_defconfig", "Image.gz"),
-    ("spesn", "Redmi Note 11 NFC ( spesn )", "greenforce-project/kernel_xiaomi_spes_sm6225", "qti-perf", "vendor/bengal-perf_defconfig", "Image.gz"),
-    ("alioth", "POCO F3 / Mi 11X ( alioth )", "EmanuelCN/kernel_xiaomi_sm8250", "staging", "vendor/alioth_defconfig", "Image.gz"),
-    ("munch", "POCO F4 ( munch )", "EmanuelCN/kernel_xiaomi_sm8250", "staging", "vendor/munch_defconfig", "Image.gz"),
-    ("apollo", "Mi 10T / 10T Pro ( apollo )", "EmanuelCN/kernel_xiaomi_sm8250", "staging", "vendor/apollo_defconfig", "Image.gz"),
-    ("surya", "POCO X3 NFC ( surya )", "stormbreaker-project/kernel_xiaomi_surya", "staging/main", "vendor/surya-stock_defconfig", "Image.gz"),
-    ("vayu", "POCO X3 Pro ( vayu )", "chaldeaprjkt/kernel_xiaomi_vayu", "main", "vendor/vayu-perf_defconfig", "Image.gz"),
-    ("sweet", "Redmi Note 10 Pro ( sweet )", "zelodev/kernel_xiaomi_sm6150", "zelo-13", "sweet_defconfig", "Image.gz"),
-    ("ginkgo", "Redmi Note 8 ( ginkgo )", "FlopKernel-Series/flop_trinket-mi_kernel", "floppy-unity", "vendor/trinket-perf_defconfig", "Image.gz"),
-    ("joyeuse", "Redmi Note 9 Pro ( joyeuse )", "clarencelol/kernel_xiaomi_sm6250", "kinesis-v29", "vendor/atoll-perf_defconfig", "Image.gz"),
-    ("moonstone", "POCO X5 5G ( moonstone )", "mayuresh2543/kernel_xiaomi_stone", "17", "stone_defconfig", "Image"),
-    ("mojito", "Redmi Note 10 ( mojito )", "xiaomi-sdm678/android_kernel_xiaomi_mojito", "15", "mojito_defconfig", "Image.gz-dtb"),
-    ("begonia", "Redmi Note 8 Pro ( begonia )", "xiaomi-begonia-dev/android_kernel_xiaomi_mt6785", "fifteen", "begonia_user_defconfig", "Image.gz-dtb"),
-    ("rosemary", "Redmi Note 10S ( rosemary )", "silont-project/kernel_xiaomi_rosemary", "saponaria-r3", "rosemary_defconfig", "Image.gz-dtb"),
-    ("veux", "POCO X4 Pro / RN11 Pro 5G ( veux )", "dereference23/kernel_xiaomi_sm6375", "main", "veux_defconfig", "Image"),
-    ("a045f", "Samsung Galaxy A04 [OneUI] ( a045f )", "A04-Trees-and-ROMs/android_kernel_samsung_a04", "lineage-22.2", "a04_defconfig", "Image.gz"),
-    ("a12s", "Samsung Galaxy A12 Nacho [OneUI] ( a12s )", "rsuntk/android_kernel_samsung_a12s", "C", "exynos850-a12snsxx_defconfig", "Image"),
-    ("m12", "Samsung Galaxy M12 [OneUI] ( m12 )", "rsuntk/android_kernel_samsung_a12s", "C", "exynos850-m12nsxx_defconfig", "Image"),
-    ("a32", "Samsung Galaxy A32 4G [OneUI] ( a32 )", "realahnet/android_kernel_samsung_a32", "stock/A325FXXSADXG1", "a32_defconfig", "Image.gz"),
-    ("m21", "Samsung Galaxy M21 [OneUI] ( m21 )", "stufss/kernel_samsung_M215F_CVH1", "upstream-4.14-q", "m21_defconfig", "Image"),
-    ("m31", "Samsung Galaxy M31 [OneUI] ( m31 )", "stufss/kernel_samsung_M215F_CVH1", "upstream-4.14-q", "m31_defconfig", "Image"),
-    ("m31s", "Samsung Galaxy M31s [OneUI] ( m31s )", "stufss/kernel_samsung_M215F_CVH1", "upstream-4.14-q", "m31s_defconfig", "Image"),
-    ("a73xq", "Samsung Galaxy A73 5G [OneUI] ( a73xq )", "salvogiangri/android_kernel_samsung_sm7325", "sep-17/stock", "vendor/a73xq_eur_open_defconfig", "Image"),
-    ("beyond0lte", "Samsung Galaxy S10e [OneUI] ( beyond0lte )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-beyond0lte_defconfig", "Image"),
-    ("beyond1lte", "Samsung Galaxy S10 [OneUI] ( beyond1lte )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-beyond1lte_defconfig", "Image"),
-    ("beyond2lte", "Samsung Galaxy S10+ [OneUI] ( beyond2lte )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-beyond2lte_defconfig", "Image"),
-    ("d1", "Samsung Galaxy Note 10 [OneUI] ( d1 )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-d1_defconfig", "Image"),
-    ("d2s", "Samsung Galaxy Note 10+ [OneUI] ( d2s )", "alvandot/android_kernel_samsung_exynos9820", "main", "stardust-d2s_defconfig", "Image"),
-    ("a13", "Samsung Galaxy A13 4G [AOSP/LOS] ( a13 )", "Samsung-Galaxy-A13-A135F-Development/android_kernel_samsung_exynos850", "lineage-24.0", "exynos850-a13nsxx_defconfig", "Image"),
-    ("a51", "Samsung Galaxy A51 [AOSP/LOS] ( a51 )", "DaunScape/android_kernel_samsung_a51", "lineage-22.1", "exynos9611-a51_defconfig", "Image"),
-    ("a52q", "Samsung Galaxy A52 4G [AOSP/LOS] ( a52q )", "LineageOS/android_kernel_samsung_sm7125", "lineage-24.0", "vendor/lineage-a52q_defconfig", "Image.gz-dtb"),
-    ("a52sxq", "Samsung Galaxy A52s 5G [AOSP/LOS] ( a52sxq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-a52sxq_defconfig", "Image"),
-    ("a71", "Samsung Galaxy A71 [AOSP/LOS] ( a71 )", "LineageOS/android_kernel_samsung_a71", "lineage-24.0", "a71_defconfig", "Image.gz-dtb"),
-    ("a72q", "Samsung Galaxy A72 [AOSP/LOS] ( a72q )", "LineageOS/android_kernel_samsung_sm7125", "lineage-24.0", "vendor/lineage-a72q_defconfig", "Image.gz-dtb"),
-    ("m52xq", "Samsung Galaxy M52 5G [AOSP/LOS] ( m52xq )", "LineageOS/android_kernel_samsung_sm7325", "lineage-24.0", "vendor/lineage-m52xq_defconfig", "Image"),
-    ("le7n", "Tecno Pova Neo ( le7n )", "async202/android_kernel_tecno_le7n", "master", "le7n_defconfig", "Image.gz"),
-    ("x00td", "ASUS ZenFone Max Pro M1 ( X00TD )", "LineageOS/android_kernel_asus_sdm660", "lineage-24.0", "vendor/sdm660-perf_defconfig", "Image.gz-dtb"),
-    ("rmx2001", "Realme 6 ( RMX2001 )", "realme-mt6785-devs/android_kernel_realme_mt6785", "lineage-24.0", "k85v1_64_k419_defconfig", "Image.gz"),
-]
-
-db_lock = threading.RLock()
-
-
-class ThreadSafeDB:
-    """Per-thread SQLite connection dengan WAL + busy_timeout + RLock (anti database is locked & cross-thread commit)."""
-
-    def __init__(self, path: str):
-        self.path = path
-        self._local = threading.local()
-
-    def _conn(self) -> sqlite3.Connection:
-        conn = getattr(self._local, "conn", None)
-        if conn is None:
-            conn = sqlite3.connect(self.path, timeout=15.0)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute("PRAGMA busy_timeout=15000")
-            self._local.conn = conn
-        return conn
-
-    def execute(self, sql: str, params=()):
-        with db_lock:
-            return self._conn().execute(sql, params)
-
-    def executemany(self, sql: str, seq):
-        with db_lock:
-            return self._conn().executemany(sql, seq)
-
-    def commit(self):
-        with db_lock:
-            self._conn().commit()
-
-    def rollback(self):
-        with db_lock:
-            self._conn().rollback()
-
-
-db = ThreadSafeDB("orders.db")
-db.execute(
-    """CREATE TABLE IF NOT EXISTS catalog(
-        codename TEXT PRIMARY KEY,
-        label TEXT,
-        repo TEXT,
-        branch TEXT,
-        defconfig TEXT,
-        image TEXT
-    )"""
+from aurorax.db import (  # noqa: E402
+    db_lock,
+    wallet_lock,
+    db,
+    get_catalog,
+    get_device,
+    get_catalog_by_brand,
+    get_setting,
+    set_setting,
+    is_free_tester,
+    ensure_wallet,
+    get_balance,
+    add_balance,
+    atomic_charge_order,
 )
-db.execute(
-    """CREATE TABLE IF NOT EXISTS orders_v3(
-        order_id TEXT PRIMARY KEY,
-        user_id INT,
-        chat_id INT,
-        codename TEXT,
-        label TEXT,
-        rom_info TEXT,
-        repo TEXT,
-        branch TEXT,
-        defconfig TEXT,
-        image TEXT,
-        mode TEXT,
-        brand TEXT,
-        amount INT,
-        status TEXT
-    )"""
+from aurorax.net import (  # noqa: E402
+    is_safe_public_url,
+    safe_http_request,
+    preflight_check_rom_zip,
+    detect_defconfig,
+    search_github_candidates,
 )
-db.execute("CREATE TABLE IF NOT EXISTS free_users(username TEXT PRIMARY KEY)")
-db.execute(
-    """CREATE TABLE IF NOT EXISTS extract_orders(
-        order_id TEXT PRIMARY KEY,
-        user_id INT,
-        chat_id INT,
-        part_name TEXT,
-        rom_url TEXT,
-        amount INT,
-        status TEXT
-    )"""
+from aurorax.images import (  # noqa: E402
+    decompress_lz4_frame_file,
+    classify_extracted_img,
+    inspect_boot_bytes,
+    inspect_anykernel_zip_bytes,
+    format_scan_report,
+    build_gki_brand_zip_bytes,
+    analyze_root_stack,
 )
-db.execute(
-    """CREATE TABLE IF NOT EXISTS wallets(
-        user_id INT PRIMARY KEY,
-        balance INT DEFAULT 0,
-        referred_by INT DEFAULT 0
-    )"""
-)
-db.execute(
-    """CREATE TABLE IF NOT EXISTS topups(
-        topup_id TEXT PRIMARY KEY,
-        user_id INT,
-        chat_id INT,
-        amount INT,
-        status TEXT
-    )"""
-)
-db.execute(
-    """CREATE TABLE IF NOT EXISTS brand_orders(
-        order_id TEXT PRIMARY KEY,
-        user_id INT,
-        chat_id INT,
-        brand TEXT,
-        amount INT,
-        status TEXT
-    )"""
-)
-db.execute(
-    """CREATE TABLE IF NOT EXISTS smali_orders(
-        order_id TEXT PRIMARY KEY,
-        user_id INT,
-        chat_id INT,
-        jar_source TEXT,
-        api INT,
-        patches TEXT,
-        amount INT,
-        status TEXT
-    )"""
-)
-db.execute(
-    """CREATE TABLE IF NOT EXISTS gki_finasu_orders(
-        order_id TEXT PRIMARY KEY,
-        user_id INT,
-        chat_id INT,
-        gki_branch TEXT,
-        brand TEXT,
-        amount INT,
-        status TEXT
-    )"""
-)
-db.execute(
-    """CREATE TABLE IF NOT EXISTS gh_usage(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        day TEXT,
-        month TEXT,
-        kind TEXT,
-        order_id TEXT,
-        est_minutes INT
-    )"""
-)
-db.execute(
-    """CREATE TABLE IF NOT EXISTS bot_settings(
-        k TEXT PRIMARY KEY,
-        v TEXT
-    )"""
-)
-db.execute(
-    """CREATE TABLE IF NOT EXISTS deliveries(
-        order_id TEXT PRIMARY KEY,
-        user_id INT,
-        file_id TEXT,
-        filename TEXT
-    )"""
-)
-try:
-    db.execute("ALTER TABLE orders_v3 ADD COLUMN priority INT DEFAULT 0")
-except sqlite3.OperationalError:
-    pass
-try:
-    db.execute("ALTER TABLE wallets ADD COLUMN ref_earned INT DEFAULT 0")
-except sqlite3.OperationalError:
-    pass
-for row in DEFAULT_CATALOG:
-    db.execute("INSERT OR REPLACE INTO catalog VALUES (?,?,?,?,?,?)", row)
-db.commit()
 
 bot = telebot.TeleBot(BOT_TOKEN)
 user_state = {}
 pending_candidates = {}
 fce_lock = threading.Lock()
 lz4_lock = threading.Lock()
-wallet_lock = db_lock
-
-
-def decompress_lz4_block(blk: bytes, history: bytearray) -> bytes:
-    out = bytearray()
-    bp = 0
-    blen = len(blk)
-    while bp < blen:
-        tok = blk[bp]
-        bp += 1
-        ll = tok >> 4
-        if ll == 15:
-            while bp < blen:
-                b = blk[bp]
-                bp += 1
-                ll += b
-                if b != 255:
-                    break
-        out.extend(blk[bp : bp + ll])
-        bp += ll
-        if bp >= blen or bp + 2 > blen:
-            break
-        off = struct.unpack_from("<H", blk, bp)[0]
-        bp += 2
-        ml = (tok & 0x0F) + 4
-        if (tok & 0x0F) == 15:
-            while bp < blen:
-                b = blk[bp]
-                bp += 1
-                ml += b
-                if b != 255:
-                    break
-        cur_len = len(out)
-        if off <= cur_len:
-            start = cur_len - off
-            if off >= ml:
-                out.extend(out[start : start + ml])
-            else:
-                for i in range(ml):
-                    out.append(out[start + i])
-        else:
-            hist_off = len(history) - (off - cur_len)
-            for i in range(ml):
-                if hist_off + i < len(history):
-                    out.append(history[hist_off + i])
-                else:
-                    out.append(out[i - (len(history) - hist_off)])
-    return bytes(out)
-
-
-def decompress_lz4_frame_file(in_path: str, out_path: str):
-    if shutil.which("lz4"):
-        proc = subprocess.run(["lz4", "-d", "-f", in_path, out_path], capture_output=True, text=True, timeout=60)
-        if proc.returncode == 0 and os.path.exists(out_path):
-            return
-    with open(in_path, "rb") as fin, open(out_path, "wb") as fout:
-        if fin.read(4) != b"\x04\x22\x4d\x18":
-            raise ValueError("Bukan file LZ4 Samsung (.lz4) yang valid.")
-        flg, _ = struct.unpack("<BB", fin.read(2))
-        b_indep = bool((flg >> 5) & 1)
-        b_cksum = bool((flg >> 4) & 1)
-        if (flg >> 3) & 1:
-            fin.read(8)
-        if flg & 1:
-            fin.read(4)
-        fin.read(1)
-        history = bytearray()
-        while True:
-            hdr = fin.read(4)
-            if len(hdr) < 4:
-                break
-            raw_sz = struct.unpack("<I", hdr)[0]
-            if raw_sz == 0:
-                break
-            uncompressed = bool(raw_sz & 0x80000000)
-            data = fin.read(raw_sz & 0x7FFFFFFF)
-            if b_cksum:
-                fin.read(4)
-            chunk = data if uncompressed else decompress_lz4_block(data, history)
-            fout.write(chunk)
-            if not b_indep:
-                history.extend(chunk)
-                if len(history) > 65536:
-                    del history[:-65536]
-
-
-def classify_extracted_img(out_name: str, head24: bytes):
-    """Deteksi tipe file .img hasil extract .lz4 Samsung + auto-scan jika boot.img berisi kernel."""
-    low = out_name.lower()
-    if head24[:8] == b"ANDROID!":
-        res = inspect_boot_bytes(head24)
-        if res.get("ok"):
-            return "boot_kernel", res, None
-        if "init_boot" in low:
-            return (
-                "init_boot",
-                None,
-                "📦 *Tipe File:* `Android Init Boot / Ramdisk` (tanpa kernel — normal untuk Android 13+, digunakan untuk patch Magisk / APatch / KernelSU).",
-            )
-        if "recovery" in low:
-            return "recovery", None, "🛠️ *Tipe File:* `Android Recovery Image` (partisi recovery)."
-        return "android_img", None, "📦 *Tipe File:* `Android Boot/Ramdisk Image` (header `ANDROID!`, tanpa kernel image di dalamnya)."
-    if head24[:8] == b"VNDRBOOT":
-        return "vendor_boot", None, "📦 *Tipe File:* `Vendor Boot Image` (`VNDRBOOT` — ramdisk vendor & DTB)."
-    if head24[:4] == b"AVB0" or "vbmeta" in low:
-        return "vbmeta", None, "🛡️ *Tipe File:* `Android Verified Boot Metadata` (`AVB0` — untuk disable verity/verification saat flash)."
-    if head24[:4] == b"\xd7\xb7\xab\x1e" or "dtbo" in low:
-        return "dtbo", None, "🧩 *Tipe File:* `Device Tree Blob Overlay` (`DTBO`)."
-    return "raw_img", None, "📄 *Tipe File:* `Raw Partition Image (.img)`."
-
-
-def decompress_lz4_legacy(data: bytes) -> bytes:
-    pos = 4
-    out = bytearray()
-    n = len(data)
-    while pos + 4 <= n:
-        blk_sz = struct.unpack_from("<I", data, pos)[0]
-        pos += 4
-        if blk_sz == 0 or blk_sz == 0x184C2102 or pos + blk_sz > n:
-            break
-        blk = data[pos : pos + blk_sz]
-        pos += blk_sz
-        bp = 0
-        blen = len(blk)
-        while bp < blen:
-            token = blk[bp]
-            bp += 1
-            lit_len = token >> 4
-            if lit_len == 15:
-                while bp < blen:
-                    b = blk[bp]
-                    bp += 1
-                    lit_len += b
-                    if b != 255:
-                        break
-            out.extend(blk[bp : bp + lit_len])
-            bp += lit_len
-            if bp >= blen:
-                break
-            if bp + 2 > blen:
-                break
-            offset = struct.unpack_from("<H", blk, bp)[0]
-            bp += 2
-            match_len = (token & 0x0F) + 4
-            if (token & 0x0F) == 15:
-                while bp < blen:
-                    b = blk[bp]
-                    bp += 1
-                    match_len += b
-                    if b != 255:
-                        break
-            start = len(out) - offset
-            if start < 0:
-                break
-            for i in range(match_len):
-                out.append(out[start + i])
-    return bytes(out)
-
-
-def inspect_boot_bytes(raw: bytes) -> dict:
-    if len(raw) < 4096 or raw[:8] != b"ANDROID!":
-        return {"ok": False, "error": "Bukan file Android boot.img yang valid (header ANDROID! tidak ditemukan)."}
-    k_sz = struct.unpack("<I", raw[8:12])[0]
-    r_sz = struct.unpack("<I", raw[12:16])[0]
-    hdr_ver = struct.unpack("<I", raw[40:44])[0]
-    page_sz = 4096 if hdr_ver >= 3 else struct.unpack("<I", raw[36:40])[0]
-    if page_sz not in (2048, 4096, 8192, 16384):
-        page_sz = 4096
-    if page_sz + k_sz > len(raw):
-        return {"ok": False, "error": f"Data boot.img terpotong (butuh {(page_sz + k_sz)/1024/1024:.1f} MB)."}
-
-    k = raw[page_sz : page_sz + k_sz]
-    try:
-        if k[:2] == b"\x1f\x8b":
-            img = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(k)
-            comp = "gzip"
-        elif k[:4] == b"\x02\x21\x4c\x18":
-            img = decompress_lz4_legacy(k)
-            comp = "lz4_legacy"
-        else:
-            img = k
-            comp = "raw/other"
-    except Exception as e:
-        return {"ok": False, "error": f"Gagal dekompresi kernel: {e}"}
-
-    banner = "Tidak terdeteksi"
-    for m in re.finditer(rb"Linux version ([^\x00\n]{5,220})", img):
-        s = m.group(1).decode("utf-8", errors="replace")
-        if "%s" not in s:
-            banner = s
-            break
-    vm = re.match(r"(\d+)\.(\d+)\.(\d+)", banner)
-    ver_tuple = (int(vm.group(1)), int(vm.group(2))) if vm else (0, 0)
-
-    cfg_status = {}
-    pos = img.find(b"IKCFG_ST")
-    if pos != -1:
-        end = img.find(b"IKCFG_ED", pos)
-        if end != -1:
-            try:
-                cfg_txt = gzip.decompress(img[pos + 8 : end]).decode("utf-8", errors="ignore")
-                for key in ("CONFIG_KALLSYMS", "CONFIG_KALLSYMS_ALL", "CONFIG_OVERLAY_FS", "CONFIG_KPROBES", "CONFIG_KSU", "CONFIG_CFI_CLANG"):
-                    if f"{key}=y" in cfg_txt:
-                        cfg_status[key] = "y"
-                    elif f"# {key} is not set" in cfg_txt:
-                        cfg_status[key] = "n"
-            except Exception:
-                pass
-
-    return {
-        "ok": True,
-        "source": "boot",
-        "hdr_ver": hdr_ver,
-        "comp": comp,
-        "k_mb": k_sz / 1024 / 1024,
-        "r_sz": r_sz,
-        "banner": banner,
-        "ver_tuple": ver_tuple,
-        "cfg": cfg_status,
-    }
-
-
-def inspect_anykernel_zip_bytes(raw: bytes) -> dict:
-    try:
-        z = zipfile.ZipFile(io.BytesIO(raw))
-    except Exception:
-        return {"ok": False, "error": "Bukan file ZIP AnyKernel3 yang valid."}
-    names = z.namelist()
-    ak3_str = ""
-    ak3_code = ""
-    if "anykernel.sh" in names:
-        sh = z.read("anykernel.sh").decode("utf-8", errors="ignore")
-        ms = re.search(r"kernel\.string=(.+)", sh)
-        if ms:
-            ak3_str = ms.group(1).strip().strip("'\"")[:80]
-        mc = re.search(r"device\.name1=([A-Za-z0-9_-]+)", sh)
-        if mc:
-            ak3_code = mc.group(1).strip().lower()
-    kname = None
-    for cand in ("Image.gz-dtb", "Image.gz", "Image", "Image.lz4-dtb", "Image.lz4", "zImage"):
-        if cand in names:
-            kname = cand
-            break
-    if not kname:
-        return {"ok": False, "error": "File kernel (Image / Image.gz) tidak ditemukan di dalam ZIP AnyKernel3."}
-    k = z.read(kname)
-    try:
-        if k[:2] == b"\x1f\x8b":
-            img = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(k)
-            comp = "gzip"
-        elif k[:4] == b"\x02\x21\x4c\x18":
-            img = decompress_lz4_legacy(k)
-            comp = "lz4_legacy"
-        else:
-            img = k
-            comp = "raw/other"
-    except Exception as e:
-        return {"ok": False, "error": f"Gagal dekompresi {kname}: {e}"}
-
-    banner = "Tidak terdeteksi"
-    for m in re.finditer(rb"Linux version ([^\x00\n]{5,220})", img):
-        s = m.group(1).decode("utf-8", errors="replace")
-        if "%s" not in s:
-            banner = s
-            break
-    vm = re.match(r"(\d+)\.(\d+)\.(\d+)", banner)
-    ver_tuple = (int(vm.group(1)), int(vm.group(2))) if vm else (0, 0)
-
-    cfg_status = {}
-    pos = img.find(b"IKCFG_ST")
-    if pos != -1:
-        end = img.find(b"IKCFG_ED", pos)
-        if end != -1:
-            try:
-                cfg_txt = gzip.decompress(img[pos + 8 : end]).decode("utf-8", errors="ignore")
-                for key in ("CONFIG_KALLSYMS", "CONFIG_KALLSYMS_ALL", "CONFIG_OVERLAY_FS", "CONFIG_KPROBES", "CONFIG_KSU", "CONFIG_CFI_CLANG"):
-                    if f"{key}=y" in cfg_txt:
-                        cfg_status[key] = "y"
-                    elif f"# {key} is not set" in cfg_txt:
-                        cfg_status[key] = "n"
-            except Exception:
-                pass
-    return {
-        "ok": True,
-        "source": "anykernel",
-        "ak3_file": kname,
-        "ak3_string": ak3_str,
-        "ak3_codename": ak3_code,
-        "comp": comp,
-        "k_mb": len(k) / 1024 / 1024,
-        "banner": banner,
-        "ver_tuple": ver_tuple,
-        "cfg": cfg_status,
-    }
-
-
-def _is_global_ip(addr: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(addr)
-        if getattr(ip, "ipv4_mapped", None) is not None:
-            ip = ip.ipv4_mapped
-        return bool(ip.is_global) and not (
-            ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified
-        )
-    except ValueError:
-        return False
-
-
-def is_safe_public_url(url: str) -> bool:
-    try:
-        p = urllib.parse.urlparse(url)
-        if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
-            return False
-        host = p.hostname.strip(".").lower()
-        if not host or host in ("localhost", "localhost.localdomain"):
-            return False
-        port = p.port or (443 if p.scheme == "https" else 80)
-        if port not in (80, 443, 8080, 8443):
-            return False
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        if not infos:
-            return False
-        for info in infos:
-            ip_str = info[4][0]
-            if not _is_global_ip(ip_str):
-                return False
-        return True
-    except Exception:
-        return False
-
-
-def safe_http_request(method: str, url: str, max_redirects: int = 5, **kwargs):
-    """Jalankan HTTP request dengan validasi SSRF di setiap lompatan redirect."""
-    cur_url = url
-    kwargs.pop("allow_redirects", None)
-    for _ in range(max_redirects + 1):
-        if not is_safe_public_url(cur_url):
-            raise ValueError("URL atau target redirect mengarah ke alamat non-publik / tidak diizinkan.")
-        resp = requests.request(method, cur_url, allow_redirects=False, **kwargs)
-        if resp.status_code in (301, 302, 303, 307, 308):
-            loc = resp.headers.get("Location")
-            resp.close()
-            if not loc:
-                return resp, cur_url
-            cur_url = urllib.parse.urljoin(cur_url, loc)
-            continue
-        return resp, cur_url
-    raise ValueError("Terlalu banyak redirect pada URL.")
-
-
-def format_scan_report(res: dict) -> str:
-    if not res["ok"]:
-        return f"Gagal membaca file kernel: {res['error']}"
-    vt = res["ver_tuple"]
-    cfg = res["cfg"]
-    is_gki = vt >= (5, 10)
-    k_all = cfg.get("CONFIG_KALLSYMS_ALL", "tidak terbaca")
-    ovl = cfg.get("CONFIG_OVERLAY_FS", "tidak terbaca")
-    kpr = cfg.get("CONFIG_KPROBES", "tidak terbaca")
-    ksu = cfg.get("CONFIG_KSU", "-")
-    cfi = cfg.get("CONFIG_CFI_CLANG", "-")
-
-    warnings = []
-    if cfi == "y":
-        warnings.append("⚠️ Terdeteksi `CONFIG_CFI_CLANG=y` (QGKI/`vendor_dlkm` terkunci). Jika `KALLSYMS_ALL=y`, cukup patch stock `boot.img` langsung tanpa mengganti kernel Image.")
-    if ksu == "y":
-        warnings.append("ℹ️ Kernel sudah tertanam KSU. Jika driver KSU sudah lawas, order mode *KSUN* untuk auto-update ke versi terbaru, atau *FolkPatch/APatch/Aster* (KSU lama dibersihkan otomatis).")
-
-    if is_gki:
-        rec = "Kernel ini *GKI 5.10+* — bisa langsung pakai *FinaSU Built-in (GKI 5.10–6.12)* atau LKM!"
-    elif k_all == "y" and ovl == "y":
-        rec = "Kernel ini *SUDAH support FolkPatch / APatch / Aster* tanpa recompile! Anda tetap bisa order jika ingin update *KSUN terbaru* atau *Custom Brand*."
-    else:
-        rec = "Kernel ini *perlu recompile* (`CONFIG_KALLSYMS_ALL` belum aktif / non-GKI < 5.10). Klik tombol di bawah untuk langsung order!"
-    if warnings:
-        rec = rec + "\n" + "\n".join(warnings)
-
-    extra_cfg = ""
-    if ksu != "-":
-        extra_cfg += f"- `CONFIG_KSU`: `{ksu}`\n"
-    if cfi != "-":
-        extra_cfg += f"- `CONFIG_CFI_CLANG`: `{cfi}`\n"
-
-    if res.get("source") == "anykernel":
-        extra = ""
-        if res.get("ak3_string"):
-            extra += f"- AnyKernel: `{res['ak3_string']}`\n"
-        if res.get("ak3_codename"):
-            extra += f"- Codename terdeteksi: `{res['ak3_codename']}`\n"
-        return (
-            "*Hasil Scan AnyKernel3 `.zip`*\n"
-            f"{extra}"
-            f"- Kernel: `{res['banner'][:120]}`\n"
-            f"- File: `{res['ak3_file']}` | Kompresi: `{res['comp']}` | Ukuran: `{res['k_mb']:.1f} MB`\n"
-            f"- `CONFIG_KALLSYMS_ALL`: `{k_all}`\n"
-            f"- `CONFIG_OVERLAY_FS`: `{ovl}`\n"
-            f"- `CONFIG_KPROBES`: `{kpr}`\n"
-            f"{extra_cfg}\n"
-            f"*Rekomendasi:*\n{rec}"
-        )
-
-    return (
-        "*Hasil Scan `boot.img`*\n"
-        f"- Kernel: `{res['banner'][:120]}`\n"
-        f"- Boot Header: `v{res['hdr_ver']}` | Kompresi: `{res['comp']}` | Kernel: `{res['k_mb']:.1f} MB`\n"
-        f"- `CONFIG_KALLSYMS_ALL`: `{k_all}`\n"
-        f"- `CONFIG_OVERLAY_FS`: `{ovl}`\n"
-        f"- `CONFIG_KPROBES`: `{kpr}`\n"
-        f"{extra_cfg}\n"
-        f"*Rekomendasi:*\n{rec}"
-    )
-
-
-def detect_defconfig(repo: str, branch: str, codename: str) -> str:
-    hdrs = {"Accept": "application/vnd.github+json"}
-    for sub, prefix in (("arch/arm64/configs/vendor", "vendor/"), ("arch/arm64/configs", "")):
-        try:
-            r = requests.get(
-                f"https://api.github.com/repos/{repo}/contents/{sub}?ref={branch}",
-                headers=hdrs,
-                timeout=8,
-            )
-            if r.status_code != 200:
-                continue
-            names = [item["name"] for item in r.json() if isinstance(item, dict) and item.get("type") == "file"]
-            for pat in (f"{codename}-perf_defconfig", f"{codename}_defconfig"):
-                if pat in names:
-                    return prefix + pat
-            for n in names:
-                if codename in n.lower() and n.endswith("_defconfig"):
-                    return prefix + n
-        except Exception:
-            continue
-    return f"vendor/{codename}-perf_defconfig"
-
-
-def search_github_candidates(codename: str) -> list:
-    hdrs = {"Accept": "application/vnd.github+json"}
-    q = f"kernel {codename} 4.19"
-    try:
-        r = requests.get(
-            "https://api.github.com/search/repositories",
-            params={"q": q, "sort": "stars", "per_page": 5},
-            headers=hdrs,
-            timeout=10,
-        )
-        if r.status_code != 200:
-            return []
-        items = r.json().get("items", [])[:3]
-    except Exception:
-        return []
-
-    out = []
-    for it in items:
-        repo = it.get("full_name", "")
-        branch = it.get("default_branch", "main")
-        if not (SAFE_REPO.match(repo) and SAFE_TOKEN.match(branch)):
-            continue
-        defcfg = detect_defconfig(repo, branch, codename)
-        if not SAFE_TOKEN.match(defcfg):
-            defcfg = f"{codename}_defconfig"
-        out.append((repo, branch, defcfg, "Image.gz"))
-    return out
-
-
-def get_catalog():
-    return db.execute("SELECT codename, label, repo, branch, defconfig, image FROM catalog ORDER BY codename").fetchall()
-
-
-def get_device(codename: str):
-    return db.execute("SELECT codename, label, repo, branch, defconfig, image FROM catalog WHERE codename=?", (codename,)).fetchone()
 
 
 def download_large_via_telethon(chat_id: int, message_id: int, max_bytes: int = 25165824) -> bytes:
@@ -841,204 +187,6 @@ def send_large_via_telethon(chat_id: int, file_path: str, caption: str):
             await client.disconnect()
 
     asyncio.run(_send())
-
-
-def _pb_read_varint(buf: bytes, pos: int):
-    val = 0
-    shift = 0
-    blen = len(buf)
-    while pos < blen:
-        b = buf[pos]
-        pos += 1
-        val |= (b & 0x7F) << shift
-        if not (b & 0x80):
-            return val, pos
-        shift += 7
-        if shift > 63:
-            break
-    return val, pos
-
-
-def _pb_parse_payload_partitions(manifest: bytes) -> set:
-    parts = set()
-    pos = 0
-    mlen = len(manifest)
-    while pos < mlen:
-        tag, pos = _pb_read_varint(manifest, pos)
-        field_num = tag >> 3
-        wire_type = tag & 7
-        if wire_type == 0:
-            _, pos = _pb_read_varint(manifest, pos)
-        elif wire_type == 1:
-            pos += 8
-        elif wire_type == 2:
-            ln, pos = _pb_read_varint(manifest, pos)
-            end = pos + ln
-            if end > mlen:
-                break
-            if field_num == 13:  # DeltaArchiveManifest.partitions (PartitionUpdate)
-                sub = manifest[pos:end]
-                sp = 0
-                slen = len(sub)
-                while sp < slen:
-                    stag, sp = _pb_read_varint(sub, sp)
-                    sfn = stag >> 3
-                    swt = stag & 7
-                    if swt == 0:
-                        _, sp = _pb_read_varint(sub, sp)
-                    elif swt == 1:
-                        sp += 8
-                    elif swt == 2:
-                        sln, sp = _pb_read_varint(sub, sp)
-                        send = sp + sln
-                        if send > slen:
-                            break
-                        if sfn == 1:  # PartitionUpdate.partition_name
-                            pname = sub[sp:send].decode("utf-8", errors="ignore").strip()
-                            if pname:
-                                parts.add(pname if pname.endswith(".img") else f"{pname}.img")
-                            break
-                        sp = send
-                    elif swt == 5:
-                        sp += 4
-                    else:
-                        break
-            pos = end
-        elif wire_type == 5:
-            pos += 4
-        else:
-            break
-    return parts
-
-
-def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
-    """Validasi cepat via HTTP Range (anti-SSRF per redirect): cek link valid .zip & partisi tersedia."""
-    fallback = {"ok": True, "checked": False, "valid_parts": list(wanted_parts), "missing_parts": [], "available_sample": [], "final_url": url}
-    try:
-        r0, safe_url = safe_http_request("GET", url, headers={"Range": "bytes=0-3"}, timeout=12)
-        fallback["final_url"] = safe_url
-        if r0.status_code >= 400:
-            return {"ok": False, "error": f"Link tidak dapat diakses (HTTP {r0.status_code})."}
-        head = r0.content[:4]
-        if head not in (b"PK\x03\x04", b"PK\x05\x06"):
-            low = head.lower()
-            if low.startswith(b"<") or b"htm" in r0.headers.get("Content-Type", "").lower():
-                return {"ok": False, "error": "Link mengarah ke halaman web (HTML), bukan direct link file `.zip`."}
-            if head[:2] == b"\x1f\x8b":
-                return {"ok": False, "error": "File adalah Fastboot ROM (`.tgz`/`.gz`), bukan Recovery/OTA ROM `.zip`."}
-            return {"ok": False, "error": "File pada link tersebut bukan arsip `.zip` yang valid."}
-        cr = r0.headers.get("Content-Range", "")
-        m_cr = re.search(r"/(\d+)$", cr)
-        if r0.status_code != 206 or not m_cr:
-            return fallback
-        total_size = int(m_cr.group(1))
-        if total_size < 64:
-            return {"ok": False, "error": "Ukuran file `.zip` terlalu kecil / rusak."}
-
-        tail_sz = min(total_size, 262144)
-        tail_start = total_size - tail_sz
-        rt, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={tail_start}-{total_size - 1}"}, timeout=15)
-        if rt.status_code not in (200, 206):
-            return fallback
-        tail = rt.content
-        eocd_pos = tail.rfind(b"PK\x05\x06")
-        if eocd_pos < 0 or eocd_pos + 22 > len(tail):
-            return fallback
-        cd_size, cd_offset = struct.unpack_from("<II", tail, eocd_pos + 12)
-        if cd_offset == 0xFFFFFFFF or cd_size == 0xFFFFFFFF:
-            loc_pos = tail.rfind(b"PK\x06\x07", 0, eocd_pos)
-            if loc_pos >= 0 and loc_pos + 20 <= len(tail):
-                z64_off = struct.unpack_from("<Q", tail, loc_pos + 8)[0]
-                if z64_off >= tail_start and (z64_off - tail_start) + 56 <= len(tail):
-                    rel = z64_off - tail_start
-                    if tail[rel : rel + 4] == b"PK\x06\x06":
-                        cd_size, cd_offset = struct.unpack_from("<QQ", tail, rel + 40)
-                else:
-                    rz64, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={z64_off}-{z64_off + 55}"}, timeout=12)
-                    if rz64.status_code in (200, 206) and rz64.content[:4] == b"PK\x06\x06" and len(rz64.content) >= 56:
-                        cd_size, cd_offset = struct.unpack_from("<QQ", rz64.content, 40)
-        if cd_size == 0 or cd_size > 2 * 1024 * 1024:
-            return fallback
-        if cd_offset >= tail_start and (cd_offset - tail_start) + cd_size <= len(tail):
-            cd_data = tail[cd_offset - tail_start : cd_offset - tail_start + cd_size]
-        else:
-            rcd, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={cd_offset}-{cd_offset + cd_size - 1}"}, timeout=15)
-            if rcd.status_code not in (200, 206):
-                return fallback
-            cd_data = rcd.content
-
-        entries = {}
-        pos = 0
-        clen = len(cd_data)
-        while pos + 46 <= clen:
-            if cd_data[pos : pos + 4] != b"PK\x01\x02":
-                break
-            comp_method = struct.unpack_from("<H", cd_data, pos + 10)[0]
-            fn_len, ex_len, cm_len = struct.unpack_from("<HHH", cd_data, pos + 28)
-            loc_off = struct.unpack_from("<I", cd_data, pos + 42)[0]
-            fn_start = pos + 46
-            ex_start = fn_start + fn_len
-            if ex_start + ex_len > clen:
-                break
-            fname = cd_data[fn_start:ex_start].decode("utf-8", errors="ignore")
-            if loc_off == 0xFFFFFFFF:
-                ep = ex_start
-                ex_end = ex_start + ex_len
-                while ep + 4 <= ex_end:
-                    hid, hsz = struct.unpack_from("<HH", cd_data, ep)
-                    ep += 4
-                    if hid == 0x0001 and ep + hsz <= ex_end:
-                        vals = []
-                        for off_i in range(0, hsz, 8):
-                            if off_i + 8 <= hsz:
-                                vals.append(struct.unpack_from("<Q", cd_data, ep + off_i)[0])
-                        if vals:
-                            loc_off = vals[-1]
-                        break
-                    ep += hsz
-            entries[fname] = (comp_method, loc_off)
-            pos = ex_start + ex_len + cm_len
-
-        available = set()
-        payload_entry = None
-        for k, v in entries.items():
-            base = k.rsplit("/", 1)[-1].lower()
-            if base == "payload.bin":
-                payload_entry = v
-            elif base.endswith(".img"):
-                available.add(base)
-
-        if payload_entry is not None and payload_entry[0] == 0:
-            loc_off = payload_entry[1]
-            rlh, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={loc_off}-{loc_off + 511}"}, timeout=15)
-            if rlh.status_code in (200, 206) and rlh.content[:4] == b"PK\x03\x04" and len(rlh.content) >= 30:
-                lfn, lex = struct.unpack_from("<HH", rlh.content, 26)
-                p_start = loc_off + 30 + lfn + lex
-                rp_hdr, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={p_start}-{p_start + 23}"}, timeout=12)
-                if rp_hdr.status_code in (200, 206) and rp_hdr.content[:4] == b"CrAU" and len(rp_hdr.content) >= 24:
-                    manifest_sz = struct.unpack_from(">Q", rp_hdr.content, 12)[0]
-                    if 0 < manifest_sz <= 2 * 1024 * 1024:
-                        rm, _ = safe_http_request("GET", safe_url, headers={"Range": f"bytes={p_start + 24}-{p_start + 24 + manifest_sz - 1}"}, timeout=18)
-                        if rm.status_code in (200, 206):
-                            available.update(_pb_parse_payload_partitions(rm.content))
-
-        if not available:
-            return fallback
-
-        valid = [p for p in wanted_parts if p.lower() in available]
-        missing = [p for p in wanted_parts if p.lower() not in available]
-        return {
-            "ok": True,
-            "checked": True,
-            "valid_parts": valid,
-            "missing_parts": missing,
-            "available_sample": sorted(p for p in available if p in ALLOWED_PARTS) or sorted(available)[:12],
-            "final_url": safe_url,
-        }
-    except ValueError as ve:
-        return {"ok": False, "error": str(ve)}
-    except Exception:
-        return fallback
 
 
 def run_fcetool_job(oid: str):
@@ -1183,26 +331,6 @@ def wallet_price(qris_amount: int) -> int:
     return base if base > 0 else qris_amount
 
 
-def ensure_wallet(user_id: int, referred_by: int = 0):
-    row = db.execute("SELECT balance, referred_by FROM wallets WHERE user_id=?", (user_id,)).fetchone()
-    if not row:
-        ref = referred_by if (referred_by and referred_by != user_id) else 0
-        db.execute("INSERT INTO wallets(user_id, balance, referred_by, ref_earned) VALUES (?,?,?,0)", (user_id, 0, ref))
-        db.commit()
-
-
-def get_balance(user_id: int) -> int:
-    ensure_wallet(user_id)
-    row = db.execute("SELECT balance FROM wallets WHERE user_id=?", (user_id,)).fetchone()
-    return int(row[0]) if row else 0
-
-
-def add_balance(user_id: int, delta: int):
-    ensure_wallet(user_id)
-    db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (delta, user_id))
-    db.commit()
-
-
 def reward_referrer(user_id: int, paid_amount: int):
     row = db.execute("SELECT referred_by FROM wallets WHERE user_id=?", (user_id,)).fetchone()
     if not row or not row[0]:
@@ -1221,62 +349,6 @@ def reward_referrer(user_id: int, paid_amount: int):
             )
         except Exception:
             pass
-
-
-def build_gki_brand_zip_bytes(brand: str) -> bytes:
-    safe_id = re.sub(r"[^a-z0-9_]", "_", brand.lower())
-    module_prop = (
-        f"id=brand_{safe_id}\n"
-        f"name={brand} Kernel Brand\n"
-        "version=v1.0\n"
-        "versionCode=1\n"
-        f"author={brand}\n"
-        f"description=Displays {brand} kernel brand in About Phone (/proc/version) and SUSFS uname safely without modifying boot.img.\n"
-    )
-    updater_script = "#MAGISK\n"
-    update_binary = (
-        "#!/sbin/sh\numask 022\nui_print() { echo \"$1\"; }\n"
-        "OUTFD=$2\nZIPFILE=$3\nmount /data 2>/dev/null\n"
-        ". /data/adb/magisk/util_functions.sh\ninstall_module\nexit 0\n"
-    )
-    customize_sh = (
-        f"ui_print \"- Installing {brand} Kernel Brand...\"\n"
-        "set_perm \"$MODPATH/service.sh\" 0 0 0755\n"
-    )
-    service_sh = f"""#!/system/bin/sh
-sleep 3
-ORIG="$(cat /proc/version 2>/dev/null)"
-[ -z "$ORIG" ] && exit 0
-KVER="$(printf '%s' "$ORIG" | sed -n 's/^Linux version \\([0-9][0-9]*\\.[0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p')"
-[ -z "$KVER" ] && KVER="6.1.0"
-BRANDED="$(printf '%s' "$ORIG" | sed -E "s/^(Linux version )[0-9]+\\.[0-9]+\\.[0-9]+[^ ]*/\\1${{KVER}}-{brand}/; s/\\([^ )]+@[^ )]+\\)/({brand}@Build)/")"
-TARGET="/dev/.brand_{safe_id}_ver"
-printf '%s\\n' "$BRANDED" > "$TARGET"
-chmod 0444 "$TARGET"
-chcon --reference=/proc/version "$TARGET" 2>/dev/null || chcon u:object_r:proc_version:s0 "$TARGET" 2>/dev/null || true
-umount /proc/version 2>/dev/null || true
-mount -o bind "$TARGET" /proc/version 2>/dev/null || true
-for b in /data/adb/ksu/bin/ksu_susfs /data/adb/ap/bin/ksu_susfs "$(command -v ksu_susfs 2>/dev/null)"; do
-    if [ -n "$b" ] && [ -x "$b" ]; then
-        "$b" set_uname "${{KVER}}-{brand}" "default" 2>/dev/null || true
-        break
-    fi
-done
-"""
-    buf = io.BytesIO()
-    files = {
-        "module.prop": (module_prop, 0o644),
-        "customize.sh": (customize_sh, 0o644),
-        "service.sh": (service_sh, 0o755),
-        "META-INF/com/google/android/updater-script": (updater_script, 0o644),
-        "META-INF/com/google/android/update-binary": (update_binary, 0o755),
-    }
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        for name, (content, mode) in files.items():
-            zi = zipfile.ZipInfo(name)
-            zi.external_attr = (mode & 0xFFFF) << 16
-            z.writestr(zi, content.replace("\r\n", "\n").encode("utf-8"))
-    return buf.getvalue()
 
 
 def deliver_gki_brand_module(oid: str):
@@ -1300,13 +372,6 @@ def deliver_gki_brand_module(oid: str):
     db.execute("UPDATE brand_orders SET status='done' WHERE order_id=?", (oid,))
     db.commit()
     bot.send_message(ADMIN_ID, f"✅ Modul Brand GKI terkirim! Order #{oid} | Brand: {brand} | User: {uid}")
-
-
-def is_free_tester(username: str) -> bool:
-    if not username:
-        return False
-    u = username.lstrip("@").lower()
-    return db.execute("SELECT 1 FROM free_users WHERE username=?", (u,)).fetchone() is not None
 
 
 def mask_uid(uid: int) -> str:
@@ -1518,16 +583,6 @@ def get_gh_active_runs() -> int:
 def wib_day_month() -> tuple[str, str]:
     tm = time.gmtime(time.time() + 7 * 3600)
     return time.strftime("%Y-%m-%d", tm), time.strftime("%Y-%m", tm)
-
-
-def get_setting(key: str, default: str) -> str:
-    row = db.execute("SELECT v FROM bot_settings WHERE k=?", (key,)).fetchone()
-    return row[0] if row else default
-
-
-def set_setting(key: str, val: str):
-    db.execute("INSERT OR REPLACE INTO bot_settings VALUES (?,?)", (key, str(val)))
-    db.commit()
 
 
 def get_quota_limits() -> tuple[int, int]:
@@ -1839,31 +894,6 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
             parse_mode="Markdown",
             reply_markup=kb if cands else None,
         )
-
-
-PAGE_SIZE = 5
-BRAND_GROUPS = [
-    ("xiaomi", "Xiaomi / POCO"),
-    ("samsung", "Samsung"),
-    ("transsion", "Infinix / Itel / Tecno"),
-    ("other", "Merk Lainnya"),
-]
-
-
-def classify_device_brand(codename: str, label: str, repo: str) -> str:
-    s = f"{codename} {label} {repo}".lower()
-    if any(k in s for k in ("xiaomi", "redmi", "poco", "mi ", "moonstone", "stone", "lavender", "chime", "fog", "spes", "alioth", "munch", "apollo", "surya", "vayu", "sweet", "ginkgo", "joyeuse")):
-        if "fogos" not in s and "motorola" not in s:
-            return "xiaomi"
-    if any(k in s for k in ("samsung", "galaxy", "a04", "a05", "a06", "a12", "a13", "a14", "a15", "a32", "a51", "a52", "a71", "a72", "a73", "m11", "m12", "m21", "m31", "m52", "beyond", "d1", "d2s")):
-        return "samsung"
-    if any(k in s for k in ("infinix", "itel", "tecno", "transsion", "le7n")):
-        return "transsion"
-    return "other"
-
-
-def get_catalog_by_brand(brand_key: str) -> list:
-    return [row for row in get_catalog() if classify_device_brand(row[0], row[1], row[2]) == brand_key]
 
 
 def build_main_menu(page: int = 0):
@@ -2301,36 +1331,6 @@ def brand_admin_cb(c):
     deliver_gki_brand_module(oid)
 
 
-def atomic_charge_order(table: str, oid: str, uid: int, w_amt: int, next_status: str = "paid") -> tuple[bool, str]:
-    """Kunci status order & potong saldo secara atomik dalam 1 transaksi (anti double-charge & saldo negatif)."""
-    with wallet_lock:
-        ensure_wallet(uid)
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            cur1 = db.execute(
-                f"UPDATE {table} SET status=?, amount=? WHERE order_id=? AND user_id=? AND status='waiting_payment'",
-                (next_status, w_amt, oid, uid),
-            )
-            if cur1.rowcount != 1:
-                db.rollback()
-                return False, "Order tidak valid / sudah dibayar."
-            cur2 = db.execute(
-                "UPDATE wallets SET balance = balance - ? WHERE user_id=? AND balance >= ?",
-                (w_amt, uid, w_amt),
-            )
-            if cur2.rowcount != 1:
-                db.rollback()
-                return False, "Saldo tidak mencukupi."
-            db.commit()
-            return True, "OK"
-        except Exception as e:
-            try:
-                db.rollback()
-            except Exception:
-                pass
-            return False, f"Gagal memproses transaksi: {e}"
-
-
 @bot.callback_query_handler(func=lambda c: c.data.startswith("paybal:"))
 def pay_with_balance(c):
     uid = c.from_user.id
@@ -2725,38 +1725,61 @@ def cb_resend(c):
 def cmd_updatebot(msg):
     if msg.from_user.id != ADMIN_ID:
         return
-    wait_m = bot.reply_to(msg, "Mengunduh `bot.py` terbaru dari GitHub API (tanpa cache)...", parse_mode="Markdown")
-    url = f"https://api.github.com/repos/{GH_REPO}/contents/bot.py?ref=main"
-    dst = os.path.abspath(__file__)
-    tmp = dst + ".new"
+    wait_m = bot.reply_to(msg, "Mengunduh `bot.py` + modul `aurorax/` terbaru dari GitHub API (tanpa cache)...", parse_mode="Markdown")
+    url = f"https://api.github.com/repos/{GH_REPO}/tarball/main"
+    dst_root = os.path.dirname(os.path.abspath(__file__))
+    tmp_dir = tempfile.mkdtemp(prefix="aurorax_upd_")
     try:
         r = requests.get(
             url,
             headers={
                 "Authorization": f"Bearer {GH_TOKEN}",
-                "Accept": "application/vnd.github.raw",
+                "Accept": "application/vnd.github+json",
                 "Cache-Control": "no-cache",
             },
-            timeout=15,
+            timeout=30,
         )
-        if r.status_code != 200 or len(r.text) < 500:
+        if r.status_code != 200 or len(r.content) < 500:
             return bot.edit_message_text(f"Gagal mengunduh update (HTTP {r.status_code}).", wait_m.chat.id, wait_m.message_id)
-        with open(tmp, "wb") as f:
-            f.write(r.content)
-        py_compile.compile(tmp, doraise=True)
-        os.replace(tmp, dst)
-        import hashlib
-        h = hashlib.sha256(r.content).hexdigest()[:8]
+        extracted = []
+        with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tf:
+            for m in tf.getmembers():
+                if not m.isfile():
+                    continue
+                parts = m.name.split("/", 1)
+                if len(parts) != 2:
+                    continue
+                rel = parts[1]
+                if rel == "bot.py" or (rel.startswith("aurorax/") and rel.endswith(".py")):
+                    out_p = os.path.join(tmp_dir, rel)
+                    os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                    with tf.extractfile(m) as src_f, open(out_p, "wb") as dst_f:
+                        dst_f.write(src_f.read())
+                    py_compile.compile(out_p, doraise=True)
+                    extracted.append(rel)
+        if "bot.py" not in extracted:
+            return bot.edit_message_text("Update dibatalkan: `bot.py` tidak ditemukan di tarball.", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+        # Terapkan semua modul aurorax/*.py dulu, baru bot.py secara atomik
+        for rel in extracted:
+            if rel != "bot.py":
+                dst_p = os.path.join(dst_root, rel)
+                os.makedirs(os.path.dirname(dst_p), exist_ok=True)
+                os.replace(os.path.join(tmp_dir, rel), dst_p)
+        bot_tmp = os.path.join(tmp_dir, "bot.py")
+        with open(bot_tmp, "rb") as f:
+            bot_bytes = f.read()
+        h = hashlib.sha256(bot_bytes).hexdigest()[:8]
+        os.replace(bot_tmp, os.path.join(dst_root, "bot.py"))
         bot.edit_message_text(
-            f"✅ `bot.py` (`{h}`, {len(r.content)} bytes) terverifikasi & berhasil di-update! Bot restart otomatis dalam 5 detik...",
+            f"✅ Update terverifikasi (`{len(extracted)}` file: `bot.py` `{h}` + modul `aurorax/`)! Bot restart otomatis dalam 5 detik...",
             wait_m.chat.id,
             wait_m.message_id,
             parse_mode="Markdown",
         )
     except Exception as e:
-        if os.path.exists(tmp):
-            os.remove(tmp)
         return bot.edit_message_text(f"Update dibatalkan (cek sintaks/unduhan gagal): `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def _delayed_exit():
         time.sleep(1.5)
@@ -3557,48 +2580,6 @@ def extract_admin_action(c):
     db.commit()
     bot.edit_message_caption(f"Order Extract #{oid} APPROVED & EXTRACTING...", c.message.chat.id, c.message.message_id)
     threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
-
-
-def analyze_root_stack(text: str) -> str:
-    s = text.lower()
-    issues = []
-    tips = []
-
-    managers = [m for m in ("magisk", "kernelsu", "ksun", "finasu", "sukisu", "apatch", "folkpatch", "aster") if m in s]
-    norm_mgrs = set()
-    for m in managers:
-        if m in ("kernelsu", "ksun", "finasu", "sukisu"):
-            norm_mgrs.add("KernelSU/FinaSU")
-        elif m in ("apatch", "folkpatch", "aster"):
-            norm_mgrs.add("APatch/FolkPatch/Aster")
-        else:
-            norm_mgrs.add("Magisk")
-    if len(norm_mgrs) > 1:
-        issues.append(f"❌ *Bentrok Root Manager:* Terdeteksi lebih dari satu root manager ({', '.join(sorted(norm_mgrs))}). Gunakan hanya *1 root manager* agar `su` & mount tidak bentrok.")
-
-    zygisks = [z for z in ("zygisknext", "rezygisk", "neozygisk", "folkzygisk", "magisk zygisk", "built-in zygisk") if z in s]
-    if len(zygisks) > 1:
-        issues.append(f"❌ *Bentrok Zygisk:* Terdeteksi > 1 implementasi Zygisk ({', '.join(zygisks)}). Pilih *salah satu saja* (jika pakai ZygiskNext/ReZygisk/NeoZygisk, matikan Zygisk bawaan).")
-
-    if "shamiko" in s and any(k in s for k in ("rezygisk", "neozygisk")):
-        issues.append("⚠️ *Kompatibilitas Shamiko:* Shamiko umumnya hanya berjalan optimal dengan ZygiskNext / Magisk Zygisk, bukan ReZygisk/NeoZygisk.")
-
-    if any(k in s for k in ("smalipatcher", "services.jar")) and "lsposed" in s:
-        tips.append("ℹ️ *SmaliPatcher + LSPosed:* Pastikan tidak ada modul Xposed yang mem-hook method `services.jar` yang sama dengan patch Smali Anda agar tidak bootloop.")
-
-    if "overlayfs" in s and "magic mount" in s:
-        issues.append("⚠️ *Bentrok Mount:* Jangan aktifkan OverlayFS dan Magic Mount secara bersamaan pada modul meta.")
-
-    if not issues:
-        header = "✅ *Tidak Ditemukan Konflik Kritis!* Stack modul Anda terlihat rapi."
-    else:
-        header = "🚨 *Ditemukan Potensi Konflik Stack Modul:*"
-
-    tips.append("• Selalu backup `boot.img` / `init_boot.img` original sebelum pasang modul sistem baru.")
-    tips.append("• Pastikan tahu cara masuk *Safe Mode* (KSU/APatch: tekan Vol Down 3× saat boot) atau TWRP untuk disable modul jika bootloop.")
-
-    body = "\n".join(issues) + ("\n\n" if issues else "\n") + "*Saran Pengecekan:*\n" + "\n".join(tips)
-    return f"🩺 *Hasil Analisis Stack Root*\n\n{header}\n{body}"
 
 
 @bot.message_handler(commands=["cekstack"])
