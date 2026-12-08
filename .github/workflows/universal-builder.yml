@@ -98,6 +98,10 @@ jobs:
           # Strip hardcoded -Werror / -Werror=... and duplicate LLD import-instr-limit from Makefiles cleanly
           sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g; s/-Wl,-mllvm,-import-instr-limit=[0-9]+//g; s/-mllvm[[:space:]]+-import-instr-limit=[0-9]+//g; s/--plugin-opt=-import-instr-limit=[0-9]+//g' Makefile
           find drivers sound net fs kernel arch -type f \( -name "Makefile" -o -name "Kbuild" \) -exec sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' {} +
+          # Fix missing BINDER_DEBUG_ENTRY macro on upstreamed Samsung 4.14 trees (e.g. Exynos9611 M21/M31/M31s)
+          if [ -f drivers/android/binder.c ] && grep -q 'BINDER_DEBUG_ENTRY(count);' drivers/android/binder.c && ! grep -q '#define BINDER_DEBUG_ENTRY' drivers/android/binder.c; then
+            sed -i 's/BINDER_DEBUG_ENTRY(count);/DEFINE_SHOW_ATTRIBUTE(binder_count);/' drivers/android/binder.c
+          fi
           if [ "${{ github.event.inputs.mode }}" = "ksun" ]; then
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
             KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
