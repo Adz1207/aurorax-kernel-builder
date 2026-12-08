@@ -1058,6 +1058,8 @@ def register_bot_commands():
             BotCommand("lz4", "🗜️ Extract .lz4 → .img Samsung (Gratis)"),
             BotCommand("cekboot", "🔍 Cek boot.img / AnyKernel3 (Gratis)"),
             BotCommand("cekstack", "🩺 Cek Konflik Modul Root (Gratis)"),
+            BotCommand("paysupport", "🛟 Bantuan Pembayaran & Refund"),
+            BotCommand("terms", "📜 Syarat & Ketentuan Layanan"),
         ])
     except Exception:
         pass
@@ -1152,6 +1154,33 @@ def cb_fsub_recheck(c):
     bot.answer_callback_query(c.id, "✅ Terima kasih sudah bergabung!")
     text, kb = build_main_menu(0)
     bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.message_handler(commands=["paysupport"])
+def cmd_paysupport(msg):
+    bot.reply_to(
+        msg,
+        "🛟 *Bantuan Pembayaran & Refund (Telegram Stars / QRIS / Wallet)*\n\n"
+        "Jika mengalami kendala pembayaran, build gagal, atau ingin mengajukan refund:\n"
+        "1. Cek riwayat & kode order Anda lewat `/myorders`.\n"
+        "2. Untuk pembayaran *Telegram Stars*, jika build gagal di server, Stars dapat dikembalikan langsung ke akun Telegram Anda (`refundStarPayment`).\n"
+        "3. Untuk pembayaran *QRIS / Wallet*, refund dikembalikan ke Saldo Wallet bot.\n\n"
+        "📩 Hubungi admin dengan menyertakan *Order ID* Anda (misal `#AX12345` / `#GF12345`) untuk penanganan cepat.",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(commands=["terms"])
+def cmd_terms(msg):
+    bot.reply_to(
+        msg,
+        "📜 *Syarat & Ketentuan Layanan (Terms of Service)*\n\n"
+        "1. *Produk Digital:* Seluruh layanan (Recompile Kernel, GKI Built-in SU, Smali Patcher, Extract Partisi ROM, Custom Brand) adalah layanan pemrosesan file digital otomatis.\n"
+        "2. *Kewajiban Backup:* Pengguna WAJIB mem-backup `boot.img` / `init_boot.img` original sebelum melakukan flash. Risiko kesalahan instalasi / ketidakcocokan ROM ditanggung pengguna.\n"
+        "3. *Kebijakan Refund:* Jika proses build/ekstraksi gagal di sisi server, pengguna berhak mendapatkan pengembalian penuh (*Telegram Stars* untuk pembayaran Stars, atau *Saldo Wallet* untuk QRIS/Wallet). Order yang sudah berhasil di-build & terkirim tidak dapat di-refund.\n"
+        "4. *Bantuan:* Gunakan `/paysupport` kapan saja untuk kendala pembayaran atau refund.",
+        parse_mode="Markdown",
+    )
 
 
 @bot.message_handler(commands=["start", "kernel", "menu"])
@@ -1419,6 +1448,10 @@ def on_successful_stars_payment(msg):
         if cur.rowcount != 1:
             db.rollback()
             return
+        db.execute(
+            "INSERT OR REPLACE INTO star_payments(order_id, user_id, kind, stars, charge_id, created_at) VALUES (?,?,?,?,?,?)",
+            (oid, uid, kind, stars_paid, charge_id, int(time.time())),
+        )
         db.commit()
     user_state.pop(uid, None)
 
@@ -1602,6 +1635,7 @@ def cb_admin_refund(c):
     if not row:
         return bot.answer_callback_query(c.id, "Order tidak ditemukan.")
     uid, chat_id, amt, status = row
+    sp_row = db.execute("SELECT stars, charge_id FROM star_payments WHERE order_id=?", (oid,)).fetchone()
     with wallet_lock:
         ensure_wallet(uid)
         db.execute("BEGIN IMMEDIATE")
@@ -1616,22 +1650,40 @@ def cb_admin_refund(c):
                 f"Order tidak bisa di-refund (status: {status} — hanya order yang sudah dibayar/gagal).",
                 show_alert=True,
             )
-        db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (amt, uid))
+        star_refunded = False
+        if sp_row:
+            try:
+                bot.refund_star_payment(uid, sp_row[1])
+                star_refunded = True
+            except Exception:
+                star_refunded = False
+        if not star_refunded:
+            db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (amt, uid))
         db.commit()
     try:
-        bot.send_message(
-            chat_id,
-            f"💸 *Refund Otomatis Berhasil — Order #{oid}*\n\n"
-            f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
-            f"Dana sebesar *Rp{amt:,}* sudah dikembalikan ke *Saldo Wallet* Anda (Saldo sekarang: *Rp{get_balance(uid):,}*) dan dapat langsung digunakan kembali kapan saja.",
-            parse_mode="Markdown",
-        )
+        if star_refunded:
+            bot.send_message(
+                chat_id,
+                f"⭐ *Refund Telegram Stars Berhasil — Order #{oid}*\n\n"
+                f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
+                f"Sebanyak *{sp_row[0]} ⭐ Telegram Stars* sudah dikembalikan langsung ke saldo Telegram Stars Anda.",
+                parse_mode="Markdown",
+            )
+        else:
+            bot.send_message(
+                chat_id,
+                f"💸 *Refund Otomatis Berhasil — Order #{oid}*\n\n"
+                f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
+                f"Dana sebesar *Rp{amt:,}* sudah dikembalikan ke *Saldo Wallet* Anda (Saldo sekarang: *Rp{get_balance(uid):,}*) dan dapat langsung digunakan kembali kapan saja.",
+                parse_mode="Markdown",
+            )
     except Exception:
         pass
-    bot.answer_callback_query(c.id, f"Refund Rp{amt:,} terkirim ke Wallet User {uid}!")
+    ref_tag = f"{sp_row[0]} ⭐ Stars" if star_refunded else f"Rp{amt:,} Wallet"
+    bot.answer_callback_query(c.id, f"Refund {ref_tag} terkirim ke User {uid}!")
     try:
         bot.edit_message_text(
-            (c.message.text or "") + f"\n\n✅ *REFUNDED* (+Rp{amt:,} ke Wallet User `{uid}`)",
+            (c.message.text or "") + f"\n\n✅ *REFUNDED* ({ref_tag} ke User `{uid}`)",
             c.message.chat.id,
             c.message.message_id,
             parse_mode="Markdown",

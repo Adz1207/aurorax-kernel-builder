@@ -153,6 +153,16 @@ db.execute(
         filename TEXT
     )"""
 )
+db.execute(
+    """CREATE TABLE IF NOT EXISTS star_payments(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        kind TEXT,
+        stars INT,
+        charge_id TEXT,
+        created_at INT
+    )"""
+)
 try:
     db.execute("ALTER TABLE orders_v3 ADD COLUMN priority INT DEFAULT 0")
 except sqlite3.OperationalError:
