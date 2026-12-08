@@ -365,7 +365,7 @@ jobs:
             MSG=$(printf '❌ Build GAGAL Order #%s (%s / %s)\n\n🔎 Auto-Diagnostic:\n%s\n\nLog: %s/%s/actions/runs/%s' \
               "$OID" "${{ github.event.inputs.repo }}" "${{ github.event.inputs.mode }}" "$DIAG" \
               "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
-            KB=$(printf '{"inline_keyboard":[[{"text":"💸 Refund Otomatis ke Wallet User","callback_data":"refund:build:%s"}]]}' "$OID")
+            KB=$(printf '{"inline_keyboard":[[{"text":"🔧 Perbaiki Error & Re-Queue","callback_data":"fixbuild:%s"}],[{"text":"💸 Refund Otomatis ke Wallet User","callback_data":"refund:build:%s"}]]}' "$OID" "$OID")
             curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
               -d "chat_id=${{ secrets.ADMIN_CHAT_ID }}" \
               --data-urlencode "text=$MSG" \

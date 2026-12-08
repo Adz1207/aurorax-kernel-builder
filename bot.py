@@ -2363,6 +2363,102 @@ def cb_admin_refund(c):
         pass
 
 
+def _requeue_build_order(oid: str, admin_chat_id: int, note: str = ""):
+    row = db.execute(
+        "SELECT user_id, chat_id, codename, label, repo, branch, defconfig, image, mode, brand FROM orders_v3 WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return False, "Order tidak ditemukan."
+    uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand = row
+    ok, code = trigger_gh_build(oid, chat_id, repo, branch, defconfig, image, mode, brand, codename=codename, label=label)
+    if not ok:
+        return False, f"Gagal trigger GitHub Actions (HTTP {code})."
+    db.execute("UPDATE orders_v3 SET status='building' WHERE order_id=?", (oid,))
+    db.commit()
+    try:
+        bot.send_message(
+            chat_id,
+            f"🔄 *Order #{oid} Diproses Ulang oleh Admin!*\n"
+            f"• Target: `{codename}` (`{mode}`)\n"
+            f"• Status: Sedang build ulang di server, tunggu hasil ZIP dikirim otomatis ⚡",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+    bot.send_message(
+        admin_chat_id,
+        f"✅ *Order #{oid} berhasil di-Re-Queue!*{note}\n"
+        f"• Repo: `{repo}` (`{branch}`)\n"
+        f"• Defconfig: `{defconfig}` | Image: `{image}` | Mode: `{mode}`",
+        parse_mode="Markdown",
+    )
+    return True, "OK"
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("fixbuild:", "retrybuild:", "switchfp:", "editbuild:")))
+def cb_admin_fixbuild(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    act, oid = c.data.split(":", 1)
+    row = db.execute(
+        "SELECT user_id, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, status FROM orders_v3 WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return bot.answer_callback_query(c.id, f"Order #{oid} tidak ditemukan.", show_alert=True)
+    uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, status = row
+
+    if act == "fixbuild":
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("🔁 Build Ulang Langsung (Re-Queue)", callback_data=f"retrybuild:{oid}"))
+        kb.add(InlineKeyboardButton("✏️ Edit Parameter (Repo/Branch/Defconfig)", callback_data=f"editbuild:{oid}"))
+        if mode != "folkpatch":
+            kb.add(InlineKeyboardButton("🔀 Ganti ke FolkPatch & Build Ulang", callback_data=f"switchfp:{oid}"))
+        kb.add(InlineKeyboardButton("💸 Refund Otomatis ke Wallet User", callback_data=f"refund:build:{oid}"))
+        bot.answer_callback_query(c.id)
+        return bot.send_message(
+            c.message.chat.id,
+            f"🔧 *Panel Perbaikan Error — Order #{oid}*\n\n"
+            f"• Device: `{codename}` ({label})\n"
+            f"• Repo: `{repo}`\n"
+            f"• Branch: `{branch}`\n"
+            f"• Defconfig: `{defconfig}`\n"
+            f"• Image: `{image}` | Mode: `{mode}` | Brand: `{brand}`\n"
+            f"• Status: `{status}`\n\n"
+            "Pilih tindakan perbaikan di bawah:",
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+
+    if act == "retrybuild":
+        ok, info = _requeue_build_order(oid, c.message.chat.id)
+        return bot.answer_callback_query(c.id, "Berhasil di-Re-Queue!" if ok else info, show_alert=not ok)
+
+    if act == "switchfp":
+        db.execute("UPDATE orders_v3 SET mode='folkpatch' WHERE order_id=?", (oid,))
+        db.commit()
+        ok, info = _requeue_build_order(oid, c.message.chat.id, note="\n• Mode diganti ke `folkpatch`")
+        return bot.answer_callback_query(c.id, "Switched ke FolkPatch & Re-Queue!" if ok else info, show_alert=not ok)
+
+    if act == "editbuild":
+        user_state[ADMIN_ID] = {"step": "admin_edit_build", "order_id": oid}
+        bot.answer_callback_query(c.id)
+        return bot.send_message(
+            c.message.chat.id,
+            f"✏️ *Edit Parameter Order #{oid}*\n\n"
+            "Kirim parameter yang ingin diubah (format `key=value`, pisahkan dengan spasi atau baris baru):\n"
+            "• `repo=user/nama-repo`\n"
+            "• `branch=nama-branch`\n"
+            "• `defconfig=nama_defconfig`\n"
+            "• `image=Image` / `Image.gz` / `Image.gz-dtb`\n"
+            "• `mode=folkpatch` / `ksun`\n\n"
+            "_Contoh:_ `defconfig=m21_defconfig image=Image.gz`\n"
+            "Setelah dikirim, bot langsung update order & *build ulang otomatis*!",
+            parse_mode="Markdown",
+        )
+
+
 def find_order_owner(oid: str):
     for kind, tbl in (("build", "orders_v3"), ("gki", "gki_finasu_orders"), ("smali", "smali_orders"), ("extract", "extract_orders")):
         r = db.execute(f"SELECT user_id, status FROM {tbl} WHERE order_id=?", (oid,)).fetchone()
@@ -3890,6 +3986,33 @@ def handle_text(msg):
             return bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
         return
     step = st.get("step")
+
+    if step == "admin_edit_build" and uid == ADMIN_ID:
+        oid = st["order_id"]
+        allowed_cols = {"repo", "branch", "defconfig", "image", "mode", "brand"}
+        updates = {}
+        for tok in txt.split():
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                k = k.strip().lower()
+                v = v.strip()
+                if k in allowed_cols and v:
+                    updates[k] = v
+        if not updates:
+            return bot.reply_to(
+                msg,
+                "Format tidak terbaca. Contoh: `defconfig=m21_defconfig image=Image.gz` (atau ketik `/start` untuk batal).",
+                parse_mode="Markdown",
+            )
+        set_clause = ", ".join(f"{k}=?" for k in updates)
+        db.execute(f"UPDATE orders_v3 SET {set_clause} WHERE order_id=?", (*updates.values(), oid))
+        db.commit()
+        user_state.pop(uid, None)
+        changed = ", ".join(f"`{k}={v}`" for k, v in updates.items())
+        ok, info = _requeue_build_order(oid, msg.chat.id, note=f"\n• Update: {changed}")
+        if not ok:
+            bot.reply_to(msg, f"Parameter tersimpan, tapi {info}")
+        return
 
     if step == "wait_gki_brand":
         if not SAFE_BRAND.match(txt):
