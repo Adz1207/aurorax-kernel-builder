@@ -44,6 +44,12 @@ EST_MIN_SMALI = 2
 EST_MIN_GKI = 18
 DEFAULT_MONTHLY_LIMIT_MIN = 1900
 DEFAULT_DAILY_LIMIT_MIN = 0
+GKI_SU_VARIANTS = [
+    ("finasu", "🔥 FinaSU Built-in"),
+    ("bakasu", "🐾 BakaSU Built-in (ex-ReSukiSU)"),
+    ("kowsu", "⚡ KowSU Built-in"),
+]
+GKI_SU_LABELS = {"finasu": "FinaSU", "bakasu": "BakaSU", "kowsu": "KowSU"}
 GKI_FINASU_BRANCHES = [
     ("android12-5.10-lts", "Android 12 — Kernel 5.10 GKI"),
     ("android13-5.10-lts", "Android 13 — Kernel 5.10 GKI"),

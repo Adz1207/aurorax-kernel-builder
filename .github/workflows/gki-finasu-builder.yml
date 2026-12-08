@@ -16,6 +16,15 @@ on:
           - android14-6.1-lts
           - android15-6.6-lts
           - android16-6.12-lts
+      su_variant:
+        description: "Built-in SU variant (finasu / bakasu / kowsu)"
+        required: true
+        default: "finasu"
+        type: choice
+        options:
+          - finasu
+          - bakasu
+          - kowsu
       brand:
         description: "Custom uname brand"
         required: true
@@ -91,19 +100,31 @@ jobs:
           path: ~/clang
           key: zyc-clang-14.0.6-20261022-release
 
-      - name: Clone Official AOSP GKI Kernel & Integrate FinaSU Built-in
+      - name: Clone Official AOSP GKI Kernel & Integrate SU Built-in
         env:
           GKI_BRANCH: ${{ github.event.inputs.gki_branch }}
+          SU_VARIANT: ${{ github.event.inputs.su_variant }}
         run: |
+          set -euo pipefail
           git clone --depth=1 --branch "$GKI_BRANCH" https://android.googlesource.com/kernel/common kernel
           cd kernel
           rm -f localversion*
           printf '' > .scmversion
-          curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
+          if [ "$SU_VARIANT" = "bakasu" ]; then
+            echo "Integrating pinned BakaSU (Baka-SU/BakaSU)..."
+            curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/Baka-SU/BakaSU/ed3c98302882e9e47b03e71586962d9dd4d151ec/kernel/setup.sh" | bash -s ed3c98302882e9e47b03e71586962d9dd4d151ec
+          elif [ "$SU_VARIANT" = "kowsu" ]; then
+            echo "Integrating pinned KowSU (KOWX712/KernelSU)..."
+            curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KOWX712/KernelSU/17e851f110297141fba4813b47ee5f129d5c199f/kernel/setup.sh" | bash -s 17e851f110297141fba4813b47ee5f129d5c199f
+          else
+            echo "Integrating pinned FinaSU (LyraVoid/FinaSU)..."
+            curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
+          fi
 
-      - name: Configure & Build GKI Kernel (FinaSU Built-in)
+      - name: Configure & Build GKI Kernel (SU Built-in)
         env:
           BRAND: ${{ github.event.inputs.brand }}
+          SU_VARIANT: ${{ github.event.inputs.su_variant }}
         run: |
           cd kernel
           export PATH="$HOME/clang/bin:$PATH"
@@ -115,14 +136,13 @@ jobs:
 
           make -j$(nproc) $MAKE_ARGS gki_defconfig
 
-          # Enable FinaSU built-in + fast ThinLTO + clean brand
+          # Enable SU built-in + fast ThinLTO + clean brand
           scripts/config --file out/.config \
             -e KALLSYMS \
             -e KALLSYMS_ALL \
             -e KSU \
-            -e KSU_HOOK_TRACEPOINT \
-            -e KSU_DYNAMIC_MANAGER \
             -e KPROBES \
+            -e EXT4_FS \
             -e OVERLAY_FS \
             -d LTO_CLANG_FULL \
             -e LTO_CLANG_THIN \
@@ -132,6 +152,11 @@ jobs:
             -e DEBUG_INFO_NONE \
             -d LOCALVERSION_AUTO \
             --set-str LOCALVERSION "-${BRAND}"
+          if [ "$SU_VARIANT" = "finasu" ]; then
+            scripts/config --file out/.config \
+              -e KSU_HOOK_TRACEPOINT \
+              -e KSU_DYNAMIC_MANAGER
+          fi
 
           make -j$(nproc) $MAKE_ARGS olddefconfig
           grep -E "^CONFIG_(KSU|KPROBES|OVERLAY_FS|LOCALVERSION|LTO_CLANG)" out/.config || true
@@ -141,6 +166,7 @@ jobs:
       - name: Package AnyKernel3 & Deliver to Telegram
         env:
           GKI_BRANCH: ${{ github.event.inputs.gki_branch }}
+          SU_VARIANT: ${{ github.event.inputs.su_variant }}
           BRAND: ${{ github.event.inputs.brand }}
           CHAT_ID: ${{ github.event.inputs.chat_id }}
           ORDER_ID: ${{ github.event.inputs.order_id }}
@@ -150,13 +176,16 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
+          SU_LABEL="FinaSU"
+          [ "$SU_VARIANT" = "bakasu" ] && SU_LABEL="BakaSU"
+          [ "$SU_VARIANT" = "kowsu" ] && SU_LABEL="KowSU"
           mkdir -p AnyKernel3
           (cd AnyKernel3 && git init -q && git remote add origin https://github.com/osm0sis/AnyKernel3.git && git fetch --depth=1 origin 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1 && git checkout -q FETCH_HEAD)
           cp kernel/out/arch/arm64/boot/Image AnyKernel3/Image
           cat << EOF > AnyKernel3/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script
           properties() { '
-          kernel.string=${BRAND} GKI FinaSU Built-in (${GKI_BRANCH})
+          kernel.string=${BRAND} GKI ${SU_LABEL} Built-in (${GKI_BRANCH})
           do.devicecheck=0
           do.modules=0
           do.systemless=0
@@ -178,36 +207,36 @@ jobs:
           EOF
           KREL=$(cat kernel/out/include/config/kernel.release 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+' || echo "gki")
           TODAY=$(date +%Y%m%d)
-          OUTZIP="AuroraX-GKI-${KREL}-finasu-${BRAND}-${TODAY}.zip"
+          OUTZIP="AuroraX-GKI-${KREL}-${SU_VARIANT}-${BRAND}-${TODAY}.zip"
           (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
           ls -lh "$OUTZIP"
           echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
 
           if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            CAP=$(printf '✅ Order GKI FinaSU Built-in #%s SELESAI!\nBranch: %s | Brand: %s\n\nCara pasang: Flash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher.\n⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Risiko kesalahan flash ditanggung pengguna.' \
-              "$ORDER_ID" "$GKI_BRANCH" "$BRAND")
+            CAP=$(printf '✅ Order GKI %s Built-in #%s SELESAI!\nBranch: %s | Brand: %s\n\nCara pasang: Flash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher.\n⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Risiko kesalahan flash ditanggung pengguna.' \
+              "$SU_LABEL" "$ORDER_ID" "$GKI_BRANCH" "$BRAND")
             curl -fsS -F "chat_id=${CHAT_ID}" \
               -F "document=@${OUTZIP}" \
               -F "caption=${CAP}" \
               "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
             if [ -n "$ADMIN_CHAT_ID" ] && [ "$CHAT_ID" != "$ADMIN_CHAT_ID" ]; then
-              MSG=$(printf '✅ GKI FinaSU SUKSES & terkirim!\nOrder: #%s\nBranch: %s | Brand: %s\nFile: %s\nChat ID Pemesan: %s' \
-                "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$OUTZIP" "$CHAT_ID")
+              MSG=$(printf '✅ GKI %s SUKSES & terkirim!\nOrder: #%s\nBranch: %s | Brand: %s\nFile: %s\nChat ID Pemesan: %s' \
+                "$SU_LABEL" "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$OUTZIP" "$CHAT_ID")
               curl -s -F "chat_id=${ADMIN_CHAT_ID}" \
                 -F "document=@${OUTZIP}" \
                 -F "caption=${MSG}" \
                 "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
             fi
           elif [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            MSG=$(printf '✅ GKI FinaSU Manual SUKSES!\nOrder: #%s | Branch: %s | Brand: %s' "$ORDER_ID" "$GKI_BRANCH" "$BRAND")
+            MSG=$(printf '✅ GKI %s Manual SUKSES!\nOrder: #%s | Branch: %s | Brand: %s' "$SU_LABEL" "$ORDER_ID" "$GKI_BRANCH" "$BRAND")
             curl -s -F "chat_id=${ADMIN_CHAT_ID}" \
               -F "document=@${OUTZIP}" \
               -F "caption=${MSG}" \
               "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
           fi
           if [ -n "$ARCH_CHAT" ] && [ -n "$BOT_TOKEN" ]; then
-            ACAP=$(printf '📦 ARSIP KERNEL GKI SUKSES\nBranch: %s | Kernel: %s\nMode: #finasu | Brand: %s\nOrder: #%s | Tanggal: %s' \
-              "$GKI_BRANCH" "$KREL" "$BRAND" "$ORDER_ID" "$TODAY")
+            ACAP=$(printf '📦 ARSIP KERNEL GKI SUKSES\nBranch: %s | Kernel: %s\nMode: #%s | Brand: %s\nOrder: #%s | Tanggal: %s' \
+              "$GKI_BRANCH" "$KREL" "$SU_VARIANT" "$BRAND" "$ORDER_ID" "$TODAY")
             if [ -n "$ARCH_TOPIC" ] && [ "$ARCH_TOPIC" != "0" ]; then
               curl -s -F "chat_id=${ARCH_CHAT}" \
                 -F "message_thread_id=${ARCH_TOPIC}" \
@@ -226,8 +255,8 @@ jobs:
             MASK_ID="${CHAT_ID:0:4}***${CHAT_ID: -3}"
             ELAPSED=$(( $(date +%s) - ${START_TS:-$(date +%s)} ))
             DUR="$((ELAPSED / 60))m $((ELAPSED % 60))d"
-            TMSG=$(printf '✅ ORDER SELESAI & TERKIRIM!\n\n• Order: #%s\n• Layanan: GKI FinaSU Built-in (%s | %s)\n• Pemesan: ID %s\n• Durasi Build: %s\n• File: %s\n• Status: Sukses 100%% & terkirim otomatis ⚡' \
-              "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$MASK_ID" "$DUR" "$OUTZIP")
+            TMSG=$(printf '✅ ORDER SELESAI & TERKIRIM!\n\n• Order: #%s\n• Layanan: GKI %s Built-in (%s | %s)\n• Pemesan: ID %s\n• Durasi Build: %s\n• File: %s\n• Status: Sukses 100%% & terkirim otomatis ⚡' \
+              "$ORDER_ID" "$SU_LABEL" "$GKI_BRANCH" "$BRAND" "$MASK_ID" "$DUR" "$OUTZIP")
             curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
               -d "chat_id=${TESTI_CHAT}" \
               --data-urlencode "text=$TMSG" >/dev/null

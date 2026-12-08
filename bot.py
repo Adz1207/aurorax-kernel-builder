@@ -94,6 +94,8 @@ from aurorax.config import (  # noqa: E402
     EST_MIN_GKI,
     DEFAULT_MONTHLY_LIMIT_MIN,
     DEFAULT_DAILY_LIMIT_MIN,
+    GKI_SU_VARIANTS,
+    GKI_SU_LABELS,
     GKI_FINASU_BRANCHES,
     ALLOWED_PARTS,
     EXTRACT_MAX_PARTS,
@@ -487,8 +489,9 @@ def trigger_gh_smali(oid: str, chat_id: int, jar_source: str, api: int, patches:
     return r.status_code == 204, r.status_code
 
 
-def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str) -> tuple[bool, int]:
+def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str, su_variant: str = "finasu") -> tuple[bool, int]:
     arch_chat, arch_topic = get_archive_target("gki")
+    su_variant = su_variant if su_variant in GKI_SU_LABELS else "finasu"
     r = requests.post(
         f"https://api.github.com/repos/{GH_REPO}/actions/workflows/gki-finasu-builder.yml/dispatches",
         headers={
@@ -499,6 +502,7 @@ def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str) -
             "ref": "main",
             "inputs": {
                 "gki_branch": gki_branch,
+                "su_variant": su_variant,
                 "brand": brand,
                 "chat_id": str(chat_id),
                 "order_id": oid,
@@ -675,20 +679,21 @@ def start_smali_order(oid: str, override_quota: bool = False) -> tuple[bool, str
 
 def start_gki_finasu_order(oid: str, override_quota: bool = False) -> tuple[bool, str]:
     row = db.execute(
-        "SELECT user_id, chat_id, gki_branch, brand FROM gki_finasu_orders WHERE order_id=?",
+        "SELECT user_id, chat_id, gki_branch, brand, COALESCE(su_variant, 'finasu') FROM gki_finasu_orders WHERE order_id=?",
         (oid,),
     ).fetchone()
     if not row:
         return False, "not_found"
-    uid, chat_id, gki_branch, brand = row
+    uid, chat_id, gki_branch, brand, su_variant = row
+    su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
     if not override_quota:
         q_ok, reason, *_ = check_quota(EST_MIN_GKI)
         if not q_ok:
             db.execute("UPDATE gki_finasu_orders SET status='quota_hold' WHERE order_id=?", (oid,))
             db.commit()
-            notify_admin_quota_exceeded("gki", oid, uid, f"{gki_branch} | {brand}", EST_MIN_GKI, reason)
+            notify_admin_quota_exceeded("gki", oid, uid, f"{su_lbl} | {gki_branch} | {brand}", EST_MIN_GKI, reason)
             return True, "quota_hold"
-    ok, code = trigger_gh_gki_finasu(oid, chat_id, gki_branch, brand)
+    ok, code = trigger_gh_gki_finasu(oid, chat_id, gki_branch, brand, su_variant=su_variant)
     if ok:
         record_gh_usage("gki", oid, EST_MIN_GKI)
         db.execute("UPDATE gki_finasu_orders SET status='building' WHERE order_id=?", (oid,))
@@ -907,7 +912,7 @@ def build_main_menu(page: int = 0):
         kb.row(*btns[i : i + 2])
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
-    kb.add(InlineKeyboardButton(f"🔥 FinaSU Built-in (GKI 5.10–6.12) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
+    kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - Rp{PRICE_SMALI:,}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
     kb.row(
@@ -2225,16 +2230,33 @@ def cb_smali(c):
     ask_smali_upload(c.message.chat.id, c.message.message_id)
 
 
-def ask_gki_finasu_branch(chat_id: int, msg_id: int = None):
+def ask_gki_su_variant(chat_id: int, msg_id: int = None):
+    kb = InlineKeyboardMarkup()
+    for code, lbl in GKI_SU_VARIANTS:
+        kb.add(InlineKeyboardButton(lbl, callback_data=f"gkisu:{code}"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    text = (
+        "🔥 *GKI Built-in Root — Khusus Kernel GKI 5.10–6.12*\n"
+        "_Compile kernel AOSP GKI resmi (5.10 / 5.15 / 6.1 / 6.6 / 6.12) dengan SU Built-in + output AnyKernel3 ZIP siap flash._\n\n"
+        "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung OneUI, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.10`–`6.12`.\n"
+        f"• Harga: Brand *AuroraX* `Rp{PRICE_AURORA:,}` | *Custom Brand* `Rp{PRICE_CUSTOM_BRAND:,}`.\n\n"
+        "Pilih *varian SU Built-in* yang diinginkan:"
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+def ask_gki_finasu_branch(chat_id: int, msg_id: int = None, su_variant: str = "finasu"):
+    su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
     kb = InlineKeyboardMarkup()
     for br, lbl in GKI_FINASU_BRANCHES:
         kb.add(InlineKeyboardButton(f"🔥 {lbl}", callback_data=f"gkibr:{br}"))
-    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    kb.add(InlineKeyboardButton("⬅️ Ganti Varian SU", callback_data="tool:gkifinasu"))
     text = (
-        "🔥 *FinaSU Built-in — Khusus Kernel GKI 5.10–6.12*\n"
-        "_Compile kernel AOSP GKI resmi (5.10 / 5.15 / 6.1 / 6.6 / 6.12) dengan FinaSU Built-in + output AnyKernel3 ZIP siap flash._\n\n"
-        "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.10`, `5.15`, `6.1`, `6.6`, atau `6.12`.\n"
-        f"• Harga: Brand *AuroraX* `Rp{PRICE_AURORA:,}` | *Custom Brand* `Rp{PRICE_CUSTOM_BRAND:,}`.\n\n"
+        f"🔥 *GKI {su_lbl} Built-in (5.10–6.12)*\n"
+        f"Varian dipilih: *{su_lbl}*\n\n"
         "Pilih versi Android & kernel GKI HP Anda (cek di *Tentang Ponsel → Versi Kernel* atau pakai `🔍 Cek boot.img`):"
     )
     if msg_id:
@@ -2243,13 +2265,14 @@ def ask_gki_finasu_branch(chat_id: int, msg_id: int = None):
         bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
 
 
-def ask_gki_finasu_brand(chat_id: int, msg_id: int, gki_branch: str):
+def ask_gki_finasu_brand(chat_id: int, msg_id: int, gki_branch: str, su_variant: str = "finasu"):
+    su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton(f"Pakai Brand AuroraX - Rp{PRICE_AURORA:,}", callback_data="gkibrand:aurora"))
     kb.add(InlineKeyboardButton(f"Custom Brand (Nama Sendiri) - Rp{PRICE_CUSTOM_BRAND:,}", callback_data="gkibrand:custom"))
-    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:gkifinasu"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"gkisu:{su_variant}"))
     bot.edit_message_text(
-        f"Target: *GKI FinaSU Built-in (`{gki_branch}`)*\n\nPilih opsi brand `uname` kernel:",
+        f"Target: *GKI {su_lbl} Built-in (`{gki_branch}`)*\n\nPilih opsi brand `uname` kernel:",
         chat_id,
         msg_id,
         parse_mode="Markdown",
@@ -2257,23 +2280,25 @@ def ask_gki_finasu_brand(chat_id: int, msg_id: int, gki_branch: str):
     )
 
 
-def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: str, base_amt: int, username: str = ""):
+def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: str, base_amt: int, username: str = "", su_variant: str = "finasu"):
+    su_variant = su_variant if su_variant in GKI_SU_LABELS else "finasu"
+    su_lbl = GKI_SU_LABELS[su_variant]
     oid = f"GF{int(time.time()) % 100000}"
     amt = with_unique_code(base_amt)
     db.execute(
-        "INSERT INTO gki_finasu_orders VALUES (?,?,?,?,?,?,?)",
-        (oid, uid, chat_id, gki_branch, brand, amt, "waiting_payment"),
+        "INSERT INTO gki_finasu_orders(order_id, user_id, chat_id, gki_branch, brand, amount, status, su_variant) VALUES (?,?,?,?,?,?,?,?)",
+        (oid, uid, chat_id, gki_branch, brand, amt, "waiting_payment", su_variant),
     )
     db.commit()
     if is_free_tester(username):
         user_state.pop(uid, None)
         ok, state = start_gki_finasu_order(oid)
         if ok and state == "quota_hold":
-            return bot.send_message(chat_id, f"⏳ Order GKI FinaSU *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
+            return bot.send_message(chat_id, f"⏳ Order GKI {su_lbl} *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
         if ok:
             return bot.send_message(
                 chat_id,
-                f"Mode Uji Coba (Gratis) aktif untuk `@{username}`!\nOrder GKI FinaSU Built-in *#{oid}* (`{gki_branch}` | `{brand}`) mulai di-build (±12–16 menit).",
+                f"Mode Uji Coba (Gratis) aktif untuk `@{username}`!\nOrder GKI {su_lbl} Built-in *#{oid}* (`{gki_branch}` | `{brand}`) mulai di-build (±12–16 menit).",
                 parse_mode="Markdown",
             )
         return bot.send_message(chat_id, f"Gagal trigger GitHub Actions ({state}).")
@@ -2289,7 +2314,8 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
             chat_id,
             q,
             caption=(
-                f"Order GKI FinaSU Built-in *#{oid}*\n"
+                f"Order GKI {su_lbl} Built-in *#{oid}*\n"
+                f"Varian SU: *{su_lbl}*\n"
                 f"Kernel GKI: `{gki_branch}`\n"
                 f"Brand: *{brand}*\n"
                 f"Total QRIS (kode unik): *Rp{amt:,}*\n"
@@ -2302,17 +2328,32 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
         )
 
 
-@bot.message_handler(commands=["finasu"])
+@bot.message_handler(commands=["finasu", "bakasu", "kowsu"])
 def cmd_finasu(msg):
-    user_state.pop(msg.from_user.id, None)
-    ask_gki_finasu_branch(msg.chat.id)
+    cmd = (msg.text or "").split()[0].lstrip("/").split("@")[0].lower()
+    if cmd in GKI_SU_LABELS:
+        user_state[msg.from_user.id] = {"step": "gki_pick_branch", "su_variant": cmd}
+        ask_gki_finasu_branch(msg.chat.id, su_variant=cmd)
+    else:
+        user_state.pop(msg.from_user.id, None)
+        ask_gki_su_variant(msg.chat.id)
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "tool:gkifinasu")
 def cb_gkifinasu(c):
     user_state.pop(c.from_user.id, None)
     bot.answer_callback_query(c.id)
-    ask_gki_finasu_branch(c.message.chat.id, c.message.message_id)
+    ask_gki_su_variant(c.message.chat.id, c.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("gkisu:"))
+def cb_gkisu(c):
+    su = c.data.split(":", 1)[1]
+    if su not in GKI_SU_LABELS:
+        return
+    user_state[c.from_user.id] = {"step": "gki_pick_branch", "su_variant": su}
+    bot.answer_callback_query(c.id)
+    ask_gki_finasu_branch(c.message.chat.id, c.message.message_id, su_variant=su)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("gkibr:"))
@@ -2320,9 +2361,11 @@ def cb_gkibr(c):
     br = c.data.split(":", 1)[1]
     if br not in {b[0] for b in GKI_FINASU_BRANCHES}:
         return
-    user_state[c.from_user.id] = {"step": "gki_pick_brand", "gki_branch": br}
+    prev = user_state.get(c.from_user.id) or {}
+    su = prev.get("su_variant", "finasu")
+    user_state[c.from_user.id] = {"step": "gki_pick_brand", "gki_branch": br, "su_variant": su}
     bot.answer_callback_query(c.id)
-    ask_gki_finasu_brand(c.message.chat.id, c.message.message_id, br)
+    ask_gki_finasu_brand(c.message.chat.id, c.message.message_id, br, su_variant=su)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("gkibrand:"))
@@ -2330,11 +2373,12 @@ def cb_gkibrand_pick(c):
     uid = c.from_user.id
     st = user_state.get(uid)
     if not st or st.get("step") != "gki_pick_brand":
-        return bot.answer_callback_query(c.id, "Sesi habis, pilih menu FinaSU Built-in lagi.")
+        return bot.answer_callback_query(c.id, "Sesi habis, pilih menu GKI Built-in lagi.")
     choice = c.data.split(":")[1]
+    su = st.get("su_variant", "finasu")
     if choice == "aurora":
         bot.answer_callback_query(c.id, "Membuat order...")
-        finalize_gki_finasu_order(uid, c.message.chat.id, st["gki_branch"], "AuroraX", PRICE_AURORA, c.from_user.username or "")
+        finalize_gki_finasu_order(uid, c.message.chat.id, st["gki_branch"], "AuroraX", PRICE_AURORA, c.from_user.username or "", su_variant=su)
     elif choice == "custom":
         st["step"] = "wait_gkifinasu_custom_brand"
         kb = InlineKeyboardMarkup()
@@ -3223,7 +3267,9 @@ def handle_text(msg):
     if step == "wait_gkifinasu_custom_brand":
         if not SAFE_BRAND.match(txt):
             return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
-        return finalize_gki_finasu_order(uid, msg.chat.id, st["gki_branch"], txt, PRICE_CUSTOM_BRAND, msg.from_user.username or "")
+        return finalize_gki_finasu_order(
+            uid, msg.chat.id, st["gki_branch"], txt, PRICE_CUSTOM_BRAND, msg.from_user.username or "", su_variant=st.get("su_variant", "finasu")
+        )
 
     if step == "wait_smali_jar":
         url = txt

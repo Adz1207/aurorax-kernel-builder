@@ -161,6 +161,10 @@ try:
     db.execute("ALTER TABLE wallets ADD COLUMN ref_earned INT DEFAULT 0")
 except sqlite3.OperationalError:
     pass
+try:
+    db.execute("ALTER TABLE gki_finasu_orders ADD COLUMN su_variant TEXT DEFAULT 'finasu'")
+except sqlite3.OperationalError:
+    pass
 for row in DEFAULT_CATALOG:
     db.execute("INSERT OR REPLACE INTO catalog VALUES (?,?,?,?,?,?)", row)
 db.commit()
