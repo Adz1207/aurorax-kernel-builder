@@ -271,6 +271,8 @@ jobs:
             make $MAKE_ARGS k85v1_64_k419_defconfig vendor/RM6785.config
           elif { [ "$DEFCONFIG" = "ginkgo-stock_defconfig" ] || [ "$DEFCONFIG" = "vendor/trinket-perf_defconfig" ]; } && [ -f arch/arm64/configs/vendor/ginkgo.config ]; then
             make $MAKE_ARGS vendor/trinket-perf_defconfig vendor/xiaomi-trinket.config vendor/ginkgo.config
+          elif [ "$DEFCONFIG" = "vendor/atoll-perf_defconfig" ] && [ -f arch/arm64/configs/vendor/xiaomi/miatoll_defconfig ]; then
+            make $MAKE_ARGS vendor/xiaomi/miatoll_defconfig
           else
             [ -f "arch/arm64/configs/$DEFCONFIG" ] || {
               echo "GAGAL: defconfig '$DEFCONFIG' tidak ada. Isi arch/arm64/configs:"
@@ -426,7 +428,7 @@ jobs:
         id: faildiag
         if: failure()
         run: |
-          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|can't open file|aborted!|silentoldconfig|No rule to make target|GAGAL:" build.log 2>/dev/null | head -n 4 | cut -c1-140 || true)
+          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|undefined reference to|can't open file|aborted!|silentoldconfig.*Error|No rule to make target|GAGAL:" build.log 2>/dev/null | tail -n 4 | cut -c1-140 || true)
           [ -z "$DIAG" ] && DIAG="Cek log lengkap di tautan GitHub Actions."
           {
             echo "diag<<EOF_DIAG"
