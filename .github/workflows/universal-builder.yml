@@ -218,7 +218,22 @@ jobs:
               --enable KPROBES \
               --enable EXT4_FS
           fi
+          # Guard empty LITTLE_CPU_MASK / BIG_CPU_MASK (no Kconfig default on some 4.14 trees like Exynos9611 m31/m31s)
+          if grep -qE '^CONFIG_LITTLE_CPU_MASK=(""|)$' out/.config; then
+            ./scripts/config --file out/.config --set-val LITTLE_CPU_MASK 15
+          fi
+          if grep -qE '^CONFIG_BIG_CPU_MASK=(""|)$' out/.config; then
+            ./scripts/config --file out/.config --set-val BIG_CPU_MASK 240
+          fi
           yes "" | make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig || make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+          if grep -qE '^CONFIG_LITTLE_CPU_MASK=(""|)$' out/.config; then
+            ./scripts/config --file out/.config --set-val LITTLE_CPU_MASK 15
+            yes "" | make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig || true
+          fi
+          if grep -qE '^CONFIG_BIG_CPU_MASK=(""|)$' out/.config; then
+            ./scripts/config --file out/.config --set-val BIG_CPU_MASK 240
+            yes "" | make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig || true
+          fi
           echo "=== Verifikasi Config ==="
           grep -E "CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_OVERLAY_FS" out/.config
           grep -qx "CONFIG_KALLSYMS_ALL=y" out/.config || { echo "GAGAL: CONFIG_KALLSYMS_ALL tidak aktif!"; exit 1; }
@@ -344,7 +359,7 @@ jobs:
         if: failure()
         run: |
           if [ -n "${{ secrets.ADMIN_CHAT_ID }}" ] && [ -n "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
-            DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|can't open file" build.log 2>/dev/null | head -n 4 | cut -c1-140 || true)
+            DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|can't open file|aborted!|silentoldconfig|No rule to make target" build.log 2>/dev/null | head -n 4 | cut -c1-140 || true)
             [ -z "$DIAG" ] && DIAG="Cek log lengkap di tautan GitHub Actions."
             OID="${{ github.event.inputs.order_id }}"
             MSG=$(printf '❌ Build GAGAL Order #%s (%s / %s)\n\n🔎 Auto-Diagnostic:\n%s\n\nLog: %s/%s/actions/runs/%s' \
