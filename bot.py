@@ -1721,6 +1721,56 @@ def cb_resend(c):
     threading.Thread(target=resend_order_file, args=(c.from_user.id, c.message.chat.id, oid), daemon=True).start()
 
 
+@bot.message_handler(commands=["cleanruns"])
+def cmd_cleanruns(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    wait_m = bot.reply_to(msg, "🧹 Memeriksa & membersihkan workflow run `failure` / `cancelled` di GitHub Actions...", parse_mode="Markdown")
+
+    def _clean():
+        hdrs = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
+        to_del = []
+        page = 1
+        try:
+            while page <= 10:
+                r = requests.get(
+                    f"https://api.github.com/repos/{GH_REPO}/actions/runs?per_page=100&page={page}",
+                    headers=hdrs,
+                    timeout=15,
+                )
+                if r.status_code != 200:
+                    return bot.edit_message_text(f"Gagal membaca daftar runs (HTTP {r.status_code}).", wait_m.chat.id, wait_m.message_id)
+                runs = r.json().get("workflow_runs", [])
+                if not runs:
+                    break
+                for run in runs:
+                    if run.get("conclusion") in ("failure", "cancelled"):
+                        to_del.append(run["id"])
+                if len(runs) < 100:
+                    break
+                page += 1
+            if not to_del:
+                return bot.edit_message_text("✨ Tidak ada workflow run `failure` / `cancelled` yang perlu dibersihkan.", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+            ok = 0
+            err = 0
+            for rid in to_del:
+                dr = requests.delete(f"https://api.github.com/repos/{GH_REPO}/actions/runs/{rid}", headers=hdrs, timeout=15)
+                if dr.status_code == 204:
+                    ok += 1
+                else:
+                    err += 1
+            bot.edit_message_text(
+                f"🧹 *Pembersihan Selesai!*\n• Terhapus: `{ok}` run (`failure` / `cancelled`)\n• Gagal hapus: `{err}`\n• Run `success` tetap aman.",
+                wait_m.chat.id,
+                wait_m.message_id,
+                parse_mode="Markdown",
+            )
+        except Exception as e:
+            bot.edit_message_text(f"Error saat `/cleanruns`: `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+
+    threading.Thread(target=_clean, daemon=True).start()
+
+
 @bot.message_handler(commands=["updatebot"])
 def cmd_updatebot(msg):
     if msg.from_user.id != ADMIN_ID:
