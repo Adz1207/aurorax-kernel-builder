@@ -85,7 +85,9 @@ env:
   ARCH_TOPIC: ${{ inputs.archive_topic_id }}
   TESTI_CHAT: ${{ inputs.testi_chat_id }}
   MAKE_ARGS: >-
-    ARCH=arm64 O=out CC=clang LLVM=1 LLVM_IAS=1
+    ARCH=arm64 O=out CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm
+    OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
+    LLVM=1 LLVM_IAS=1
     CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
     CLANG_TRIPLE=aarch64-linux-gnu-
 
@@ -428,7 +430,7 @@ jobs:
         id: faildiag
         if: failure()
         run: |
-          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|undefined reference to|can't open file|aborted!|silentoldconfig.*Error|No rule to make target|GAGAL:" build.log 2>/dev/null | tail -n 4 | cut -c1-140 || true)
+          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|undefined reference to|unknown option|can't open file|aborted!|silentoldconfig.*Error|No rule to make target|GAGAL:" build.log 2>/dev/null | tail -n 4 | cut -c1-140 || true)
           [ -z "$DIAG" ] && DIAG="Cek log lengkap di tautan GitHub Actions."
           {
             echo "diag<<EOF_DIAG"
