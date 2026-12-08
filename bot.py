@@ -20,7 +20,7 @@ import zipfile
 import zlib
 import requests
 import telebot
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton, BotCommand
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton, BotCommand, LabeledPrice
 import hashlib
 import tarfile
 
@@ -88,6 +88,8 @@ from aurorax.config import (  # noqa: E402
     PRICE_SMALI_DEODEX,
     PRICE_PRIORITY,
     WALLET_DISCOUNT,
+    STARS_IDR_RATE,
+    idr_to_stars,
     REFERRAL_PCT,
     EST_MIN_BUILD,
     EST_MIN_SMALI,
@@ -818,7 +820,9 @@ def send_qris_for_order(oid: str, username: str = ""):
     user_state[uid] = {"step": "wait_proof", "order_id": oid}
     bal = get_balance(uid)
     w_amt = wallet_price(amt)
+    stars = idr_to_stars(amt)
     kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:build:{oid}"))
     if bal >= w_amt:
         kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:build:{oid}"))
     prio_txt = "⚡ Fast Track" if prio else "Reguler"
@@ -832,12 +836,13 @@ def send_qris_for_order(oid: str, username: str = ""):
                 f"Mode: *{mode.upper()}* | Jalur: *{prio_txt}*\n"
                 f"Brand: *{brand}*\n"
                 f"Total QRIS (kode unik): *Rp{amt:,}*\n"
-                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n\n"
-                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer (atau klik *Bayar Saldo*).\n"
+                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n"
+                f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
+                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer (atau klik *Bayar Stars / Saldo*).\n"
                 "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile."
             ),
             parse_mode="Markdown",
-            reply_markup=kb if bal >= w_amt else None,
+            reply_markup=kb,
         )
 
 
@@ -1334,6 +1339,135 @@ def brand_admin_cb(c):
     reward_referrer(uid, amt)
     bot.edit_message_caption(f"Order Modul Brand #{oid} APPROVED & SENT.", c.message.chat.id, c.message.message_id)
     deliver_gki_brand_module(oid)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("paystars:"))
+def cb_pay_stars(c):
+    uid = c.from_user.id
+    _, kind, oid = c.data.split(":")
+    tbl_meta = {
+        "build": ("orders_v3", f"Recompile Kernel #{oid}", "Compile kernel Android custom (AnyKernel3 ZIP siap flash)."),
+        "gki": ("gki_finasu_orders", f"GKI Built-in Kernel #{oid}", "Compile kernel AOSP GKI 5.10-6.12 Built-in SU (AnyKernel3 ZIP)."),
+        "smali": ("smali_orders", f"Smali Patcher #{oid}", "Patch services.jar + Auto-Deodex modul ZIP siap flash."),
+        "extract": ("extract_orders", f"Extract Partisi ROM #{oid}", "Ekstrak partisi boot/init_boot/vbmeta dari ROM ZIP."),
+        "brand": ("brand_orders", f"Custom Brand GKI #{oid}", "Generator modul ZIP Custom Brand GKI 5.10-6.12."),
+    }
+    if kind not in tbl_meta:
+        return bot.answer_callback_query(c.id, "Jenis order tidak dikenal.")
+    tbl, title, desc = tbl_meta[kind]
+    row = db.execute(f"SELECT user_id, chat_id, amount, status FROM {tbl} WHERE order_id=?", (oid,)).fetchone()
+    if not row or row[0] != uid or row[3] != "waiting_payment":
+        return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.", show_alert=True)
+    _, chat_id, amt, _ = row
+    stars = idr_to_stars(amt)
+    bot.answer_callback_query(c.id, f"Membuka invoice {stars} ⭐...")
+    try:
+        bot.send_invoice(
+            chat_id,
+            title=title,
+            description=desc,
+            invoice_payload=f"stars:{kind}:{oid}",
+            provider_token="",
+            currency="XTR",
+            prices=[LabeledPrice(label=title, amount=stars)],
+        )
+    except Exception as e:
+        bot.send_message(chat_id, f"Gagal membuat invoice Telegram Stars: `{e}`", parse_mode="Markdown")
+
+
+@bot.pre_checkout_query_handler(func=lambda q: True)
+def on_pre_checkout(q):
+    try:
+        parts = (q.invoice_payload or "").split(":")
+        if len(parts) != 3 or parts[0] != "stars":
+            return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Payload pembayaran tidak valid.")
+        _, kind, oid = parts
+        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders"}
+        tbl = tbl_map.get(kind)
+        if not tbl:
+            return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Jenis order tidak dikenal.")
+        row = db.execute(f"SELECT user_id, status FROM {tbl} WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[0] != q.from_user.id or row[1] != "waiting_payment":
+            return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Order sudah dibayar atau tidak ditemukan.")
+        bot.answer_pre_checkout_query(q.id, ok=True)
+    except Exception:
+        bot.answer_pre_checkout_query(q.id, ok=False, error_message="Terjadi kesalahan validasi order.")
+
+
+@bot.message_handler(content_types=["successful_payment"])
+def on_successful_stars_payment(msg):
+    sp = msg.successful_payment
+    uid = msg.from_user.id
+    chat_id = msg.chat.id
+    parts = (sp.invoice_payload or "").split(":")
+    if len(parts) != 3 or parts[0] != "stars":
+        return
+    _, kind, oid = parts
+    stars_paid = sp.total_amount
+    charge_id = sp.telegram_payment_charge_id
+    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders"}
+    tbl = tbl_map.get(kind)
+    if not tbl:
+        return
+    next_st = "extracting" if kind == "extract" else "paid"
+    with wallet_lock:
+        db.execute("BEGIN IMMEDIATE")
+        cur = db.execute(
+            f"UPDATE {tbl} SET status=? WHERE order_id=? AND user_id=? AND status='waiting_payment'",
+            (next_st, oid, uid),
+        )
+        if cur.rowcount != 1:
+            db.rollback()
+            return
+        db.commit()
+    user_state.pop(uid, None)
+
+    def _refund_stars_on_fail():
+        try:
+            bot.refund_star_payment(uid, charge_id)
+            with wallet_lock:
+                db.execute(f"UPDATE {tbl} SET status='refunded' WHERE order_id=?", (oid,))
+                db.commit()
+            return True
+        except Exception:
+            return False
+
+    if kind == "build":
+        _, state = enqueue_build(oid)
+        if state == "quota_hold":
+            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order *#{oid}* menunggu penjadwalan kuota admin.", parse_mode="Markdown")
+        elif state.startswith("queued:"):
+            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
+        bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Order #{oid} ({stars_paid} ⭐) dari User {uid} → status: {state}.")
+    elif kind == "gki":
+        ok, state = start_gki_finasu_order(oid)
+        if ok and state == "quota_hold":
+            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order GKI *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
+        elif ok:
+            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order GKI *#{oid}* langsung di-build di GitHub Actions (±12–16 menit).", parse_mode="Markdown")
+            bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] GKI Order #{oid} ({stars_paid} ⭐) dari User {uid} mulai di-build.")
+        else:
+            ref_ok = _refund_stars_on_fail()
+            bot.send_message(chat_id, f"Gagal trigger server ({state}). {'Stars otomatis dikembalikan.' if ref_ok else 'Hubungi admin untuk refund.'}")
+            bot.send_message(ADMIN_ID, f"[GKI STARS TRIGGER GAGAL] Order #{oid} ({state}) | refund_stars={ref_ok}")
+    elif kind == "smali":
+        ok, state = start_smali_order(oid)
+        if ok and state == "quota_hold":
+            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order Smali *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
+        elif ok:
+            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order Smali *#{oid}* langsung diproses di GitHub Actions (±1–2 menit).", parse_mode="Markdown")
+            bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Smali Order #{oid} ({stars_paid} ⭐) dari User {uid} mulai diproses.")
+        else:
+            ref_ok = _refund_stars_on_fail()
+            bot.send_message(chat_id, f"Gagal trigger server ({state}). {'Stars otomatis dikembalikan.' if ref_ok else 'Hubungi admin untuk refund.'}")
+            bot.send_message(ADMIN_ID, f"[SMALI STARS TRIGGER GAGAL] Order #{oid} ({state}) | refund_stars={ref_ok}")
+    elif kind == "extract":
+        bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Memulai extract partisi Order *#{oid}*...", parse_mode="Markdown")
+        bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Extract Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
+        threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
+    elif kind == "brand":
+        bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Brand GKI Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
+        deliver_gki_brand_module(oid)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("paybal:"))
@@ -2306,7 +2440,9 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
     user_state[uid] = {"step": "wait_gkifinasu_proof", "order_id": oid}
     bal = get_balance(uid)
     w_amt = wallet_price(amt)
+    stars = idr_to_stars(amt)
     kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:gki:{oid}"))
     if bal >= w_amt:
         kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:gki:{oid}"))
     with open(QRIS_PATH, "rb") as q:
@@ -2319,12 +2455,13 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
                 f"Kernel GKI: `{gki_branch}`\n"
                 f"Brand: *{brand}*\n"
                 f"Total QRIS (kode unik): *Rp{amt:,}*\n"
-                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n\n"
-                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Saldo*).\n"
+                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n"
+                f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
+                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Stars / Saldo*).\n"
                 "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile."
             ),
             parse_mode="Markdown",
-            reply_markup=kb if bal >= w_amt else None,
+            reply_markup=kb,
         )
 
 
@@ -2511,7 +2648,9 @@ def cb_smali_pay(c):
     user_state[uid] = {"step": "wait_smali_proof", "order_id": oid}
     bal = get_balance(uid)
     w_amt = wallet_price(amt)
+    stars = idr_to_stars(amt)
     kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:smali:{oid}"))
     if bal >= w_amt:
         kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:smali:{oid}"))
     with open(QRIS_PATH, "rb") as q:
@@ -2523,12 +2662,13 @@ def cb_smali_pay(c):
                 f"Android API: `{api}`\n"
                 f"Patch: `{patches_csv}`\n"
                 f"Total QRIS (kode unik): *Rp{amt:,}*\n"
-                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n\n"
-                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Saldo*).\n"
+                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n"
+                f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
+                "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Stars / Saldo*).\n"
                 "_Catatan: Selalu siapkan akses disable modul (KSU/TWRP/Safe Mode) sebelum flash._"
             ),
             parse_mode="Markdown",
-            reply_markup=kb if bal >= w_amt else None,
+            reply_markup=kb,
         )
 
 
@@ -3241,7 +3381,9 @@ def handle_text(msg):
             return
         user_state[uid] = {"step": "wait_brand_proof", "order_id": oid}
         bal = get_balance(uid)
+        stars = idr_to_stars(amt)
         kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:brand:{oid}"))
         if bal >= amt:
             kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:brand:{oid}"))
         with open(QRIS_PATH, "rb") as q:
@@ -3250,11 +3392,12 @@ def handle_text(msg):
                 q,
                 caption=(
                     f"Order Modul Brand GKI *#{oid}*\nBrand: *{txt}*\n"
-                    f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n\n"
-                    "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*)."
+                    f"Total QRIS (kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n"
+                    f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
+                    "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Stars / Saldo*)."
                 ),
                 parse_mode="Markdown",
-                reply_markup=kb if bal >= amt else None,
+                reply_markup=kb,
             )
 
     if step == "wait_stack_text":
@@ -3372,7 +3515,9 @@ def handle_text(msg):
             return
         user_state[uid] = {"step": "wait_extract_proof", "order_id": oid}
         bal = get_balance(uid)
+        stars = idr_to_stars(amt)
         kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:extract:{oid}"))
         if bal >= amt:
             kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:extract:{oid}"))
         with open(QRIS_PATH, "rb") as q:
@@ -3382,12 +3527,13 @@ def handle_text(msg):
                 caption=(
                     f"Order Extract *#{oid}*\n"
                     f"Partisi: *`{part_name}`*{' (1 Paket .zip)' if len(wanted_parts) > 1 else ''}\n"
-                    f"Total Bayar (termasuk kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)"
+                    f"Total QRIS (kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n"
+                    f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_"
                     f"{preflight_note}\n"
-                    "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Pakai Saldo*)."
+                    "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Stars / Saldo*)."
                 ),
                 parse_mode="Markdown",
-                reply_markup=kb if bal >= amt else None,
+                reply_markup=kb,
             )
 
     if step == "wait_boot_scan":

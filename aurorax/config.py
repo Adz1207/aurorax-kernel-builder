@@ -38,6 +38,14 @@ PRICE_SMALI = 15000
 PRICE_SMALI_DEODEX = 20000
 PRICE_PRIORITY = 10000
 WALLET_DISCOUNT = 2000
+STARS_IDR_RATE = int(os.environ.get("STARS_IDR_RATE", "200"))
+
+
+def idr_to_stars(amount_idr: int) -> int:
+    """Konversi tarif IDR (tanpa kode unik 3 digit) ke jumlah Telegram Stars (XTR)."""
+    base = (amount_idr // 1000) * 1000 if amount_idr >= 1000 else amount_idr
+    rate = max(50, STARS_IDR_RATE)
+    return max(1, (base + rate - 1) // rate)
 REFERRAL_PCT = 10
 EST_MIN_BUILD = 15
 EST_MIN_SMALI = 2
