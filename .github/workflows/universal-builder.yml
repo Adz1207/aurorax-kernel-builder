@@ -180,9 +180,9 @@ jobs:
           exec > >(tee -a build.log) 2>&1
           rm -f localversion*
           sed -i 's/depends on DEBUG_KERNEL && KALLSYMS/depends on KALLSYMS/' init/Kconfig
-          # Clean any old/outdated embedded KernelSU / su_variants Kconfig references first
-          rm -rf drivers/kernelsu KernelSU KernelSU-Next
-          sed -i '/kernelsu/d; /su_variants\.Kconfig/d' drivers/Makefile drivers/Kconfig || true
+          # Clean any old/outdated embedded KernelSU / su_variants Kconfig references first (incl. drivers/staging/kernelsu & security/kernelsu)
+          rm -rf drivers/kernelsu drivers/staging/kernelsu security/kernelsu KernelSU KernelSU-Next
+          sed -i '/kernelsu/Id; /su_variants\.Kconfig/d' drivers/Makefile drivers/Kconfig drivers/staging/Makefile drivers/staging/Kconfig security/Makefile security/Kconfig 2>/dev/null || true
           # Strip hardcoded -Werror / -Werror=... and duplicate LLD import-instr-limit from Makefiles cleanly
           sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g; s/-Wl,-mllvm,-import-instr-limit=[0-9]+//g; s/-mllvm[[:space:]]+-import-instr-limit=[0-9]+//g; s/--plugin-opt=-import-instr-limit=[0-9]+//g' Makefile
           find drivers sound net fs kernel arch -type f \( -name "Makefile" -o -name "Kbuild" \) -exec sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' {} + 2>/dev/null || true
