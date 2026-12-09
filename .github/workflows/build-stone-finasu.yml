@@ -1,32 +1,60 @@
 name: Build Vertex-Awakened FolkPatch (stone / moonstone 5.4)
 
 on:
-  push:
-    paths:
-      - ".github/workflows/build-stone-finasu.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  # =========================================================================
+  # JOB 1: BUILD (TERISOLASI — TANPA SECRET TELEGRAM)
+  # =========================================================================
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    outputs:
+      outzip: ${{ steps.pkg.outputs.outzip }}
     steps:
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
+            libssl-dev libelf-dev lz4 python2 python3 zip jq git
+
+      - name: Restore Clang Cache
+        id: clang-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/clang
+          key: zyc-clang-14.0.6-20261022-release
+
+      - name: Download ZyC Clang (Pinned + SHA256)
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/clang"
+          curl -fL --retry 5 --retry-all-errors \
+            "https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz" \
+            -o clang.tar.gz
+          echo "feefdf0043f1d9284067833c1f96d5164b6b9f87d64ad0eff1bd82a0e2b28145  clang.tar.gz" | sha256sum -c -
+          tar -xzf clang.tar.gz -C "$HOME/clang"
+          rm -f clang.tar.gz
+
+      - name: Save Clang Cache (Before Untrusted Kernel Code)
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/clang
+          key: zyc-clang-14.0.6-20261022-release
+
       - name: Checkout Vertex-Awakened Kernel (mayuresh2543/kernel_xiaomi_stone)
         uses: actions/checkout@v4
         with:
           repository: mayuresh2543/kernel_xiaomi_stone
           ref: "17"
           fetch-depth: 1
-
-      - name: Install Dependencies & ZyC Clang
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
-            libssl-dev libelf-dev lz4 python2 python3 zip jq git
-          mkdir -p $HOME/clang
-          URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases/latest | jq -r '.assets[0].browser_download_url')
-          curl -fL "$URL" -o clang.tar.gz
-          tar -xzf clang.tar.gz -C $HOME/clang
-          rm -f clang.tar.gz
+          persist-credentials: false
 
       - name: Configure & Compile Vertex-Awakened + FolkPatch
         run: |
@@ -37,7 +65,7 @@ jobs:
           export SUBARCH=arm64
           export KBUILD_BUILD_USER="AuroraX"
           export KBUILD_BUILD_HOST="Vertex-FolkPatch"
-          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
 
           make -j$(nproc) $MAKE_ARGS stone_defconfig
           ./scripts/config --file out/.config \
@@ -57,12 +85,11 @@ jobs:
           make -j$(nproc) $MAKE_ARGS Image
           test -f out/arch/arm64/boot/Image
 
-      - name: Package AnyKernel3 & Deliver to Admin Telegram
-        env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+      - name: Package AnyKernel3 (Pinned)
+        id: pkg
         run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          mkdir -p AnyKernel3
+          (cd AnyKernel3 && git init -q && git remote add origin https://github.com/osm0sis/AnyKernel3.git && git fetch --depth=1 origin 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1 && git checkout -q FETCH_HEAD)
           cp out/arch/arm64/boot/Image AnyKernel3/Image
           cat << 'EOF' > AnyKernel3/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script
@@ -94,8 +121,38 @@ jobs:
           OUTZIP="Vertex-Awakened-FolkPatch-stone-$(date +%Y%m%d-%H%M).zip"
           (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
           ls -lh "$OUTZIP"
-          echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
+          echo "outzip=$OUTZIP" >> "$GITHUB_OUTPUT"
 
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.outzip }}
+          path: ${{ steps.pkg.outputs.outzip }}
+          retention-days: 14
+          if-no-files-found: error
+
+  # =========================================================================
+  # JOB 2: DELIVER & NOTIFY (HANYA JOB INI YANG MEMEGANG SECRET TELEGRAM)
+  # =========================================================================
+  deliver:
+    needs: build
+    if: always() && !cancelled()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Download Built Artifact
+        if: needs.build.result == 'success' && needs.build.outputs.outzip != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.outzip }}
+
+      - name: Deliver to Admin Telegram
+        if: needs.build.result == 'success' && needs.build.outputs.outzip != ''
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          OUTZIP: ${{ needs.build.outputs.outzip }}
+        run: |
           if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
             CAP=$(printf '✅ Build Vertex-Awakened + FolkPatch (stone/moonstone 5.4.305) SELESAI!\nCONFIG_KALLSYMS_ALL=y | CONFIG_OVERLAY_FS=y | CONFIG_KPROBES=y\nFile: %s\n\nFlash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher, lalu patch boot.img di aplikasi FolkPatch.' "$OUTZIP")
             curl -fsS -F "chat_id=${ADMIN_CHAT_ID}" \
@@ -104,14 +161,8 @@ jobs:
               "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" >/dev/null
           fi
 
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.OUTZIP }}
-          path: ${{ env.OUTZIP }}
-
       - name: Notify Admin on Failure
-        if: failure()
+        if: needs.build.result != 'success' || failure()
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}

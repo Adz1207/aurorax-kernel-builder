@@ -1,28 +1,21 @@
 import asyncio
 import glob
-import gzip
+import hashlib
 import io
-import ipaddress
 import os
 import py_compile
 import random
 import re
 import shutil
-import socket
-import sqlite3
-import struct
 import subprocess
+import tarfile
 import tempfile
 import threading
 import time
-import urllib.parse
 import zipfile
-import zlib
 import requests
 import telebot
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton, BotCommand, LabeledPrice
-import hashlib
-import tarfile
 
 _BOOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -149,6 +142,7 @@ from aurorax.images import (  # noqa: E402
 bot = telebot.TeleBot(BOT_TOKEN)
 user_state = {}
 pending_candidates = {}
+active_star_invoices = {}
 fce_lock = threading.Lock()
 lz4_lock = threading.Lock()
 
@@ -1387,6 +1381,17 @@ def cb_pay_stars(c):
     row = db.execute(f"SELECT user_id, chat_id, amount, status FROM {tbl} WHERE order_id=?", (oid,)).fetchone()
     if not row or row[0] != uid or row[3] != "waiting_payment":
         return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.", show_alert=True)
+    inv_key = (kind, oid)
+    now_ts = time.time()
+    with wallet_lock:
+        prev_ts = active_star_invoices.get(inv_key, 0.0)
+        if now_ts - prev_ts < 180:
+            return bot.answer_callback_query(
+                c.id,
+                "Invoice Telegram Stars untuk order ini sudah dikirim! Silakan bayar lewat pesan invoice sebelumnya.",
+                show_alert=True,
+            )
+        active_star_invoices[inv_key] = now_ts
     _, chat_id, amt, _ = row
     stars = idr_to_stars(amt)
     bot.answer_callback_query(c.id, f"Membuka invoice {stars} ⭐...")
@@ -1401,6 +1406,8 @@ def cb_pay_stars(c):
             prices=[LabeledPrice(label=title, amount=stars)],
         )
     except Exception as e:
+        with wallet_lock:
+            active_star_invoices.pop(inv_key, None)
         bot.send_message(chat_id, f"Gagal membuat invoice Telegram Stars: `{e}`", parse_mode="Markdown")
 
 
@@ -1428,79 +1435,119 @@ def on_successful_stars_payment(msg):
     sp = msg.successful_payment
     uid = msg.from_user.id
     chat_id = msg.chat.id
-    parts = (sp.invoice_payload or "").split(":")
-    if len(parts) != 3 or parts[0] != "stars":
-        return
-    _, kind, oid = parts
     stars_paid = sp.total_amount
     charge_id = sp.telegram_payment_charge_id
-    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders"}
-    tbl = tbl_map.get(kind)
-    if not tbl:
-        return
-    next_st = "extracting" if kind == "extract" else "paid"
-    with wallet_lock:
-        db.execute("BEGIN IMMEDIATE")
-        cur = db.execute(
-            f"UPDATE {tbl} SET status=? WHERE order_id=? AND user_id=? AND status='waiting_payment'",
-            (next_st, oid, uid),
-        )
-        if cur.rowcount != 1:
-            db.rollback()
-            return
-        db.execute(
-            "INSERT OR REPLACE INTO star_payments(order_id, user_id, kind, stars, charge_id, created_at) VALUES (?,?,?,?,?,?)",
-            (oid, uid, kind, stars_paid, charge_id, int(time.time())),
-        )
-        db.commit()
-    user_state.pop(uid, None)
 
-    def _refund_stars_on_fail():
+    def _emergency_refund_stars(reason: str, oid_lbl: str = "UNKNOWN"):
+        ref_ok = False
+        ref_err = ""
         try:
             bot.refund_star_payment(uid, charge_id)
-            with wallet_lock:
-                db.execute(f"UPDATE {tbl} SET status='refunded' WHERE order_id=?", (oid,))
-                db.commit()
-            return True
+            ref_ok = True
+        except Exception as re_err:
+            ref_err = str(re_err)
+        try:
+            bot.send_message(
+                chat_id,
+                f"⚠️ Pembayaran *{stars_paid} ⭐* untuk Order `#{oid_lbl}` tidak dapat diproses ({reason}).\n"
+                + ("✅ Telegram Stars Anda sudah *otomatis dikembalikan*." if ref_ok else "Admin sudah diberi notifikasi untuk pengecekan & pengembalian Stars."),
+                parse_mode="Markdown",
+            )
         except Exception:
-            return False
+            pass
+        try:
+            bot.send_message(
+                ADMIN_ID,
+                f"🚨 [ALERT STARS PAYMENT]\n"
+                f"Order: #{oid_lbl} | User: {uid} | Stars: {stars_paid} ⭐\n"
+                f"Alasan: {reason}\n"
+                f"Charge ID: `{charge_id}`\n"
+                f"Auto-Refund: {'BERHASIL ✅' if ref_ok else f'GAGAL ❌ ({ref_err})'}",
+                parse_mode="Markdown",
+            )
+        except Exception:
+            pass
 
-    if kind == "build":
-        _, state = enqueue_build(oid)
-        if state == "quota_hold":
-            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order *#{oid}* menunggu penjadwalan kuota admin.", parse_mode="Markdown")
-        elif state.startswith("queued:"):
-            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
-        bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Order #{oid} ({stars_paid} ⭐) dari User {uid} → status: {state}.")
-    elif kind == "gki":
-        ok, state = start_gki_finasu_order(oid)
-        if ok and state == "quota_hold":
-            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order GKI *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
-        elif ok:
-            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order GKI *#{oid}* langsung di-build di GitHub Actions (±12–16 menit).", parse_mode="Markdown")
-            bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] GKI Order #{oid} ({stars_paid} ⭐) dari User {uid} mulai di-build.")
-        else:
-            ref_ok = _refund_stars_on_fail()
-            bot.send_message(chat_id, f"Gagal trigger server ({state}). {'Stars otomatis dikembalikan.' if ref_ok else 'Hubungi admin untuk refund.'}")
-            bot.send_message(ADMIN_ID, f"[GKI STARS TRIGGER GAGAL] Order #{oid} ({state}) | refund_stars={ref_ok}")
-    elif kind == "smali":
-        ok, state = start_smali_order(oid)
-        if ok and state == "quota_hold":
-            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order Smali *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
-        elif ok:
-            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order Smali *#{oid}* langsung diproses di GitHub Actions (±1–2 menit).", parse_mode="Markdown")
-            bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Smali Order #{oid} ({stars_paid} ⭐) dari User {uid} mulai diproses.")
-        else:
-            ref_ok = _refund_stars_on_fail()
-            bot.send_message(chat_id, f"Gagal trigger server ({state}). {'Stars otomatis dikembalikan.' if ref_ok else 'Hubungi admin untuk refund.'}")
-            bot.send_message(ADMIN_ID, f"[SMALI STARS TRIGGER GAGAL] Order #{oid} ({state}) | refund_stars={ref_ok}")
-    elif kind == "extract":
-        bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Memulai extract partisi Order *#{oid}*...", parse_mode="Markdown")
-        bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Extract Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
-        threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
-    elif kind == "brand":
-        bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Brand GKI Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
-        deliver_gki_brand_module(oid)
+    oid = "UNKNOWN"
+    try:
+        parts = (sp.invoice_payload or "").split(":")
+        if len(parts) != 3 or parts[0] != "stars":
+            return _emergency_refund_stars("Payload invoice tidak valid")
+        _, kind, oid = parts
+        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders"}
+        tbl = tbl_map.get(kind)
+        if not tbl:
+            return _emergency_refund_stars(f"Jenis order tidak dikenal ({kind})", oid)
+        next_st = "extracting" if kind == "extract" else "paid"
+        with wallet_lock:
+            active_star_invoices.pop((kind, oid), None)
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute(
+                f"UPDATE {tbl} SET status=? WHERE order_id=? AND user_id=? AND status='waiting_payment'",
+                (next_st, oid, uid),
+            )
+            if cur.rowcount != 1:
+                db.rollback()
+                return _emergency_refund_stars("Order sudah dibayar sebelumnya / status berubah", oid)
+            db.execute(
+                "INSERT OR REPLACE INTO star_payments(order_id, user_id, kind, stars, charge_id, created_at) VALUES (?,?,?,?,?,?)",
+                (oid, uid, kind, stars_paid, charge_id, int(time.time())),
+            )
+            db.commit()
+        user_state.pop(uid, None)
+
+        def _refund_stars_on_fail():
+            try:
+                bot.refund_star_payment(uid, charge_id)
+                with wallet_lock:
+                    db.execute(f"UPDATE {tbl} SET status='refunded' WHERE order_id=?", (oid,))
+                    db.commit()
+                return True
+            except Exception:
+                return False
+
+        if kind == "build":
+            _, state = enqueue_build(oid)
+            if state == "quota_hold":
+                bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order *#{oid}* menunggu penjadwalan kuota admin.", parse_mode="Markdown")
+            elif state.startswith("queued:"):
+                bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
+            bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Order #{oid} ({stars_paid} ⭐) dari User {uid} → status: {state}.")
+        elif kind == "gki":
+            ok, state = start_gki_finasu_order(oid)
+            if ok and state == "quota_hold":
+                bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order GKI *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
+            elif ok:
+                bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order GKI *#{oid}* langsung di-build di GitHub Actions (±12–16 menit).", parse_mode="Markdown")
+                bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] GKI Order #{oid} ({stars_paid} ⭐) dari User {uid} mulai di-build.")
+            else:
+                ref_ok = _refund_stars_on_fail()
+                bot.send_message(chat_id, f"Gagal trigger server ({state}). {'Stars otomatis dikembalikan.' if ref_ok else 'Hubungi admin untuk refund.'}")
+                bot.send_message(ADMIN_ID, f"[GKI STARS TRIGGER GAGAL] Order #{oid} ({state}) | charge_id={charge_id} | refund_stars={ref_ok}")
+        elif kind == "smali":
+            ok, state = start_smali_order(oid)
+            if ok and state == "quota_hold":
+                bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order Smali *#{oid}* menunggu konfirmasi kuota admin.", parse_mode="Markdown")
+            elif ok:
+                bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Order Smali *#{oid}* langsung diproses di GitHub Actions (±1–2 menit).", parse_mode="Markdown")
+                bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Smali Order #{oid} ({stars_paid} ⭐) dari User {uid} mulai diproses.")
+            else:
+                ref_ok = _refund_stars_on_fail()
+                bot.send_message(chat_id, f"Gagal trigger server ({state}). {'Stars otomatis dikembalikan.' if ref_ok else 'Hubungi admin untuk refund.'}")
+                bot.send_message(ADMIN_ID, f"[SMALI STARS TRIGGER GAGAL] Order #{oid} ({state}) | charge_id={charge_id} | refund_stars={ref_ok}")
+        elif kind == "extract":
+            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Memulai extract partisi Order *#{oid}*...", parse_mode="Markdown")
+            bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Extract Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
+            threading.Thread(target=run_fcetool_job, args=(oid,), daemon=True).start()
+        elif kind == "brand":
+            bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Brand GKI Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
+            deliver_gki_brand_module(oid)
+    except Exception as e:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        _emergency_refund_stars(f"Error internal: {e}", oid)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("paybal:"))
@@ -1636,11 +1683,12 @@ def cb_admin_refund(c):
         return bot.answer_callback_query(c.id, "Order tidak ditemukan.")
     uid, chat_id, amt, status = row
     sp_row = db.execute("SELECT stars, charge_id FROM star_payments WHERE order_id=?", (oid,)).fetchone()
+    # 1. Klaim status 'refunded' & commit DULU (bebas panggilan jaringan saat transaksi DB terbuka)
     with wallet_lock:
         ensure_wallet(uid)
         db.execute("BEGIN IMMEDIATE")
         cur = db.execute(
-            f"UPDATE {tbl} SET status='refunded' WHERE order_id=? AND status IN ('paid','queued','building','extracting','quota_hold','failed')",
+            f"UPDATE {tbl} SET status='refunded' WHERE order_id=? AND status IN ('paid','queued','building','patching','extracting','quota_hold','quota_wait','failed')",
             (oid,),
         )
         if cur.rowcount != 1:
@@ -1650,36 +1698,92 @@ def cb_admin_refund(c):
                 f"Order tidak bisa di-refund (status: {status} — hanya order yang sudah dibayar/gagal).",
                 show_alert=True,
             )
-        star_refunded = False
-        if sp_row:
+        db.commit()
+
+    # 2. Jalankan refund di luar transaksi DB (mencegah DB lock timeout & anti double-refund)
+    if sp_row:
+        stars_cnt, charge_id = sp_row
+        try:
+            bot.refund_star_payment(uid, charge_id)
             try:
-                bot.refund_star_payment(uid, sp_row[1])
-                star_refunded = True
+                bot.send_message(
+                    chat_id,
+                    f"⭐ *Refund Telegram Stars Berhasil — Order #{oid}*\n\n"
+                    f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
+                    f"Sebanyak *{stars_cnt} ⭐ Telegram Stars* sudah dikembalikan langsung ke saldo Telegram Stars Anda.",
+                    parse_mode="Markdown",
+                )
             except Exception:
-                star_refunded = False
-        if not star_refunded:
-            db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (amt, uid))
+                pass
+            ref_tag = f"{stars_cnt} ⭐ Stars"
+            bot.answer_callback_query(c.id, f"Refund {ref_tag} terkirim ke User {uid}!")
+            try:
+                bot.edit_message_text(
+                    (c.message.text or "") + f"\n\n✅ *REFUNDED* ({ref_tag} ke User `{uid}`)",
+                    c.message.chat.id,
+                    c.message.message_id,
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
+            return
+        except Exception as e:
+            err_u = str(e).upper()
+            if "CHARGE_ALREADY_REFUNDED" in err_u:
+                bot.answer_callback_query(c.id, "Stars untuk order ini sudah pernah di-refund sebelumnya.", show_alert=True)
+                try:
+                    bot.edit_message_text(
+                        (c.message.text or "") + f"\n\nℹ️ *STARS ALREADY REFUNDED* (User `{uid}`, tidak dikredit ganda)",
+                        c.message.chat.id,
+                        c.message.message_id,
+                        parse_mode="Markdown",
+                    )
+                except Exception:
+                    pass
+                return
+            if any(code in err_u for code in ("CHARGE_ID_INVALID", "CHARGE_NOT_FOUND", "USER_ID_INVALID")):
+                # Error pasti bahwa charge tidak valid untuk refund Stars -> fallback kredit Wallet
+                with wallet_lock:
+                    db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (amt, uid))
+                    db.commit()
+                try:
+                    bot.send_message(
+                        chat_id,
+                        f"💸 *Refund ke Saldo Wallet — Order #{oid}*\n\n"
+                        f"Refund langsung Stars tidak tersedia; dana sebesar *Rp{amt:,}* dikembalikan ke *Saldo Wallet* Anda (Saldo: *Rp{get_balance(uid):,}*).",
+                        parse_mode="Markdown",
+                    )
+                except Exception:
+                    pass
+                bot.answer_callback_query(c.id, f"Fallback refund Rp{amt:,} ke Wallet User {uid}.")
+                return
+            # Error ambigu (timeout / jaringan / 5xx): JANGAN kredit Wallet agar tidak double-refund!
+            bot.answer_callback_query(c.id, "Status refund Stars belum pasti (error jaringan). Cek manual!", show_alert=True)
+            bot.send_message(
+                ADMIN_ID,
+                f"⚠️ *[CEK MANUAL REFUND STARS — Order #{oid}]*\n"
+                f"User: `{uid}` | Stars: `{stars_cnt} ⭐` | Charge ID: `{charge_id}`\n"
+                f"Error API: `{e}`\n"
+                "Saldo Wallet *TIDAK* dikredit otomatis untuk mencegah double-refund. Cek saldo Stars bot terlebih dahulu sebelum refund manual.",
+                parse_mode="Markdown",
+            )
+            return
+
+    # 3. Pembayaran non-Stars (QRIS / Wallet): kredit saldo Wallet dalam transaksi singkat
+    with wallet_lock:
+        db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (amt, uid))
         db.commit()
     try:
-        if star_refunded:
-            bot.send_message(
-                chat_id,
-                f"⭐ *Refund Telegram Stars Berhasil — Order #{oid}*\n\n"
-                f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
-                f"Sebanyak *{sp_row[0]} ⭐ Telegram Stars* sudah dikembalikan langsung ke saldo Telegram Stars Anda.",
-                parse_mode="Markdown",
-            )
-        else:
-            bot.send_message(
-                chat_id,
-                f"💸 *Refund Otomatis Berhasil — Order #{oid}*\n\n"
-                f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
-                f"Dana sebesar *Rp{amt:,}* sudah dikembalikan ke *Saldo Wallet* Anda (Saldo sekarang: *Rp{get_balance(uid):,}*) dan dapat langsung digunakan kembali kapan saja.",
-                parse_mode="Markdown",
-            )
+        bot.send_message(
+            chat_id,
+            f"💸 *Refund Otomatis Berhasil — Order #{oid}*\n\n"
+            f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
+            f"Dana sebesar *Rp{amt:,}* sudah dikembalikan ke *Saldo Wallet* Anda (Saldo sekarang: *Rp{get_balance(uid):,}*) dan dapat langsung digunakan kembali kapan saja.",
+            parse_mode="Markdown",
+        )
     except Exception:
         pass
-    ref_tag = f"{sp_row[0]} ⭐ Stars" if star_refunded else f"Rp{amt:,} Wallet"
+    ref_tag = f"Rp{amt:,} Wallet"
     bot.answer_callback_query(c.id, f"Refund {ref_tag} terkirim ke User {uid}!")
     try:
         bot.edit_message_text(

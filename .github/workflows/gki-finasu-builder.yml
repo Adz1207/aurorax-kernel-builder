@@ -90,6 +90,7 @@ jobs:
           curl -fL --retry 5 --retry-all-errors \
             "https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz" \
             -o clang.tar.gz
+          echo "feefdf0043f1d9284067833c1f96d5164b6b9f87d64ad0eff1bd82a0e2b28145  clang.tar.gz" | sha256sum -c -
           tar -xzf clang.tar.gz -C "$HOME/clang"
           rm -f clang.tar.gz
 
