@@ -207,6 +207,12 @@ jobs:
             if [ -f drivers/tty/pty.c ] && grep -q "ksu_handle_devpts" drivers/tty/pty.c; then
               sed -i -E 's/extern[[:space:]]+int[[:space:]]+ksu_handle_devpts\([^;]*\);/static inline int ksu_handle_devpts(struct inode *inode) { return 0; }/' drivers/tty/pty.c
             fi
+            # Guard legacy manual KSU hooks in VFS/input files so they only compile when CONFIG_KSU_MANUAL_HOOK=y
+            for hf in fs/read_write.c fs/exec.c fs/open.c fs/stat.c drivers/input/input.c; do
+              if [ -f "$hf" ] && grep -q "ksu_handle_" "$hf"; then
+                sed -i 's/^#ifdef CONFIG_KSU$/#if defined(CONFIG_KSU) \&\& defined(CONFIG_KSU_MANUAL_HOOK)/' "$hf"
+              fi
+            done
             if grep -q "copy_to_kernel_nofault(" mm/maccess.c && ! grep -q "probe_kernel_write(" mm/maccess.c; then
               grep -rl "probe_kernel_write" drivers/kernelsu/ | xargs -r sed -i 's/probe_kernel_write/copy_to_kernel_nofault/g'
             fi
@@ -305,6 +311,9 @@ jobs:
                 ./scripts/config --file out/.config \
                   --enable KSU \
                   --enable KPROBES \
+                  --enable TRACEPOINTS \
+                  --enable FTRACE \
+                  --enable FTRACE_SYSCALLS \
                   --enable KSU_KPROBES_HOOK \
                   --disable KSU_MANUAL_HOOK \
                   --disable KSU_SYSCALL_TABLE_HOOK
