@@ -180,6 +180,10 @@ jobs:
           exec > >(tee -a build.log) 2>&1
           rm -f localversion*
           sed -i 's/depends on DEBUG_KERNEL && KALLSYMS/depends on KALLSYMS/' init/Kconfig
+          # For FolkPatch/APatch on 4.14/4.19: disable KALLSYMS_BASE_RELATIVE so APatch 0.11/0.12 kptools always finds kallsyms_addresses cleanly
+          if [ "$MODE" = "folkpatch" ] && grep -q 'config KALLSYMS_BASE_RELATIVE' init/Kconfig; then
+            sed -i '/config KALLSYMS_BASE_RELATIVE/,/^$/s/^\([[:space:]]*default[[:space:]]\+\).*/\1n/' init/Kconfig
+          fi
           # Clean any old/outdated embedded KernelSU / su_variants Kconfig references first (incl. drivers/staging/kernelsu & security/kernelsu)
           rm -rf drivers/kernelsu drivers/staging/kernelsu security/kernelsu KernelSU KernelSU-Next
           sed -i '/kernelsu/Id; /su_variants\.Kconfig/d' drivers/Makefile drivers/Kconfig drivers/staging/Makefile drivers/staging/Kconfig security/Makefile security/Kconfig 2>/dev/null || true
