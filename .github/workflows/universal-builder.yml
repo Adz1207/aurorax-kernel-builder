@@ -229,6 +229,22 @@ jobs:
                 sed -i 's/^#ifdef CONFIG_KSU$/#if defined(CONFIG_KSU) \&\& defined(CONFIG_KSU_MANUAL_HOOK)/' "$hf"
               fi
             done
+            # If kernel already has legacy manual hooks (fs/exec.c) but lacks KSUN v3.4+ ksu_handle_sys_reboot in kernel/reboot.c, inject it cleanly
+            if [ -f fs/exec.c ] && [ -f kernel/reboot.c ] && grep -q "ksu_handle_execveat" fs/exec.c && ! grep -q "ksu_handle_sys_reboot" kernel/reboot.c; then
+              python3 - << 'EOF'
+          p = "kernel/reboot.c"
+          s = open(p).read()
+          decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
+          hook = "\t#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n\t#endif\n"
+          anchor_fn = "SYSCALL_DEFINE4(reboot,"
+          anchor_body = "if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))"
+          if anchor_fn in s and anchor_body in s:
+              s = s.replace(anchor_fn, decl + anchor_fn, 1)
+              s = s.replace(anchor_body, hook + "\t" + anchor_body, 1)
+              open(p, "w").write(s)
+              print("Injected ksu_handle_sys_reboot manual hook into kernel/reboot.c")
+          EOF
+            fi
             if grep -q "copy_to_kernel_nofault(" mm/maccess.c && ! grep -q "probe_kernel_write(" mm/maccess.c; then
               grep -rl "probe_kernel_write" drivers/kernelsu/ | xargs -r sed -i 's/probe_kernel_write/copy_to_kernel_nofault/g'
             fi
