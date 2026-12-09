@@ -293,8 +293,8 @@ jobs:
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
             KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
             if [ "${KMAJ:-4}" -eq 4 ] && [ "${KMIN:-19}" -lt 17 ]; then
-              if grep -q "ksu_handle_execveat" fs/exec.c; then
-                echo "Kernel ${KMAJ}.${KMIN} (< 4.17) + manual hooks detected -> KSU_MANUAL_HOOK"
+              if grep -q "ksu_handle_execveat" fs/exec.c && grep -q "ksu_handle_sys_reboot" kernel/reboot.c; then
+                echo "Kernel ${KMAJ}.${KMIN} (< 4.17) + full KSUN manual hooks detected -> KSU_MANUAL_HOOK"
                 ./scripts/config --file out/.config \
                   --enable KSU \
                   --enable KSU_MANUAL_HOOK \
@@ -430,7 +430,7 @@ jobs:
         id: faildiag
         if: failure()
         run: |
-          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|undefined reference to|unknown option|can't open file|aborted!|silentoldconfig.*Error|No rule to make target|GAGAL:" build.log 2>/dev/null | tail -n 4 | cut -c1-140 || true)
+          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|undefined reference to|unknown option|No hooks were defined|can't open file|aborted!|silentoldconfig.*Error|No rule to make target|GAGAL:" build.log 2>/dev/null | tail -n 4 | cut -c1-140 || true)
           [ -z "$DIAG" ] && DIAG="Cek log lengkap di tautan GitHub Actions."
           {
             echo "diag<<EOF_DIAG"
