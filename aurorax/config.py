@@ -38,7 +38,27 @@ PRICE_SMALI = 15000
 PRICE_SMALI_DEODEX = 20000
 PRICE_PRIORITY = 10000
 WALLET_DISCOUNT = 2000
+PRICE_VOUCHER_USER = 85000
+PRICE_VOUCHER_ADMIN_RETAIL = 70000
+PRICE_VOUCHER_ADMIN_BULK = 65000
+PRICE_VOUCHER_ADMIN_25 = 1500000
 STARS_IDR_RATE = int(os.environ.get("STARS_IDR_RATE", "200"))
+
+
+def calc_voucher_price(qty: int, is_admin: bool) -> tuple[int, int, str]:
+    """Hitung (harga_satuan, total_idr, label_tier) untuk Voucher Masa Aktif Aurora Module."""
+    qty = max(1, int(qty))
+    if not is_admin:
+        return PRICE_VOUCHER_USER, qty * PRICE_VOUCHER_USER, "Ecer User"
+    if qty == 25:
+        return PRICE_VOUCHER_ADMIN_25 // 25, PRICE_VOUCHER_ADMIN_25, "Paket 25 Voucher (Admin)"
+    if qty >= 5:
+        if qty > 25:
+            bundles, rem = divmod(qty, 25)
+            total = bundles * PRICE_VOUCHER_ADMIN_25 + rem * PRICE_VOUCHER_ADMIN_BULK
+            return total // qty, total, f"Paket Admin ({qty} Voucher)"
+        return PRICE_VOUCHER_ADMIN_BULK, qty * PRICE_VOUCHER_ADMIN_BULK, "Paket 5-24 Voucher (Admin)"
+    return PRICE_VOUCHER_ADMIN_RETAIL, qty * PRICE_VOUCHER_ADMIN_RETAIL, "Ecer Admin"
 
 
 def idr_to_stars(amount_idr: int) -> int:

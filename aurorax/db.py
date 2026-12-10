@@ -69,6 +69,22 @@ db.execute(
     )"""
 )
 db.execute("CREATE TABLE IF NOT EXISTS free_users(username TEXT PRIMARY KEY)")
+db.execute("CREATE TABLE IF NOT EXISTS voucher_admins(username TEXT PRIMARY KEY, added_at INT DEFAULT 0)")
+db.execute(
+    """CREATE TABLE IF NOT EXISTS voucher_orders(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        chat_id INT,
+        username TEXT,
+        role TEXT,
+        qty INT,
+        unit_price INT,
+        amount INT,
+        pay_method TEXT DEFAULT '',
+        status TEXT,
+        created_at INT DEFAULT 0
+    )"""
+)
 db.execute(
     """CREATE TABLE IF NOT EXISTS extract_orders(
         order_id TEXT PRIMARY KEY,
@@ -554,6 +570,32 @@ def is_free_tester(username: str) -> bool:
         return False
     u = username.lstrip("@").lower()
     return db.execute("SELECT 1 FROM free_users WHERE username=?", (u,)).fetchone() is not None
+
+
+def is_voucher_admin(username: str) -> bool:
+    if not username:
+        return False
+    u = username.lstrip("@").lower()
+    return db.execute("SELECT 1 FROM voucher_admins WHERE username=?", (u,)).fetchone() is not None
+
+
+def add_voucher_admin(username: str) -> str:
+    import time as _t
+    u = username.lstrip("@").lower()
+    db.execute("INSERT OR REPLACE INTO voucher_admins(username, added_at) VALUES (?,?)", (u, int(_t.time())))
+    db.commit()
+    return u
+
+
+def del_voucher_admin(username: str) -> bool:
+    u = username.lstrip("@").lower()
+    cur = db.execute("DELETE FROM voucher_admins WHERE username=?", (u,))
+    db.commit()
+    return cur.rowcount > 0
+
+
+def list_voucher_admins() -> list:
+    return [r[0] for r in db.execute("SELECT username FROM voucher_admins ORDER BY username").fetchall()]
 
 
 def ensure_wallet(user_id: int, referred_by: int = 0):

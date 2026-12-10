@@ -81,6 +81,11 @@ from aurorax.config import (  # noqa: E402
     PRICE_SMALI_DEODEX,
     PRICE_PRIORITY,
     WALLET_DISCOUNT,
+    PRICE_VOUCHER_USER,
+    PRICE_VOUCHER_ADMIN_RETAIL,
+    PRICE_VOUCHER_ADMIN_BULK,
+    PRICE_VOUCHER_ADMIN_25,
+    calc_voucher_price,
     idr_to_stars,
     REFERRAL_PCT,
     EST_MIN_BUILD,
@@ -128,6 +133,10 @@ from aurorax.db import (  # noqa: E402
     get_setting,
     set_setting,
     is_free_tester,
+    is_voucher_admin,
+    add_voucher_admin,
+    del_voucher_admin,
+    list_voucher_admins,
     ensure_wallet,
     get_balance,
     add_balance,
@@ -1004,6 +1013,7 @@ def build_main_menu(page: int = 0):
         kb.row(*btns[i : i + 2])
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
+    kb.add(InlineKeyboardButton("🎟️ Beli Voucher Masa Aktif Aurora Module", callback_data="tool:voucher"))
     kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - Rp{PRICE_SMALI:,}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
@@ -1022,6 +1032,7 @@ def build_main_menu(page: int = 0):
         f"• Kernel / FinaSU Built-in (*AuroraX*): `Rp{PRICE_AURORA:,}`\n"
         f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
         f"• Kernel *Samsung* (incl. opsi Odin `.tar`): `Rp{PRICE_SAMSUNG_AURORA:,}` / Custom `Rp{PRICE_SAMSUNG_CUSTOM:,}`\n"
+        f"• Voucher Masa Aktif *Aurora Module*: `Rp{PRICE_VOUCHER_USER:,}` / voucher\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
         "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile.\n\n"
         "📱 *Pilih Merk HP (Kernel < 5.10)* atau pilih layanan di bawah:"
@@ -1156,6 +1167,7 @@ def register_bot_commands():
             BotCommand("start", "⚡ Buka Menu Utama"),
             BotCommand("profile", "👤 Profil, Saldo & Referral"),
             BotCommand("myorders", "📦 Riwayat & Ambil Ulang File"),
+            BotCommand("voucher", "🎟️ Beli Voucher Masa Aktif Aurora Module"),
             BotCommand("finasu", "🔥 FinaSU Built-in (GKI 5.10–6.12)"),
             BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
             BotCommand("extract", "📦 Extract Partisi ROM"),
@@ -1474,6 +1486,268 @@ def brand_admin_cb(c):
     deliver_gki_brand_module(oid)
 
 
+def build_voucher_menu(username: str) -> tuple[str, InlineKeyboardMarkup]:
+    is_vadm = is_voucher_admin(username or "")
+    kb = InlineKeyboardMarkup()
+    if is_vadm:
+        kb.row(
+            InlineKeyboardButton(f"1 Voucher (Rp{PRICE_VOUCHER_ADMIN_RETAIL // 1000}k)", callback_data="vbuy:1"),
+            InlineKeyboardButton(f"2 Voucher (Rp{(PRICE_VOUCHER_ADMIN_RETAIL * 2) // 1000}k)", callback_data="vbuy:2"),
+        )
+        kb.row(
+            InlineKeyboardButton(f"5 Voucher (Rp{(PRICE_VOUCHER_ADMIN_BULK * 5) // 1000}k)", callback_data="vbuy:5"),
+            InlineKeyboardButton(f"10 Voucher (Rp{(PRICE_VOUCHER_ADMIN_BULK * 10) // 1000}k)", callback_data="vbuy:10"),
+        )
+        kb.row(
+            InlineKeyboardButton(f"15 Voucher (Rp{(PRICE_VOUCHER_ADMIN_BULK * 15) // 1000}k)", callback_data="vbuy:15"),
+            InlineKeyboardButton(f"20 Voucher (Rp{(PRICE_VOUCHER_ADMIN_BULK * 20) // 1000}k)", callback_data="vbuy:20"),
+        )
+        kb.add(InlineKeyboardButton(f"🔥 Paket 25 Voucher — Rp{PRICE_VOUCHER_ADMIN_25:,}", callback_data="vbuy:25"))
+        kb.add(InlineKeyboardButton("✏️ Input Jumlah Custom (1–24)", callback_data="vbuy:custom"))
+        kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+        uname_disp = f"`@{(username or '').lstrip('@')}`"
+        text = (
+            "🎟️ *Voucher Masa Aktif Aurora Module*\n"
+            f"👑 *Status Akun:* Admin Terdaftar ({uname_disp})\n\n"
+            "💰 *Daftar Harga Khusus Admin:*\n"
+            f"• Ecer (1–4 voucher): `Rp{PRICE_VOUCHER_ADMIN_RETAIL:,}` / voucher\n"
+            f"• Paket 5–24 voucher: `Rp{PRICE_VOUCHER_ADMIN_BULK:,}` / voucher\n"
+            f"• Paket 25 voucher: `Rp{PRICE_VOUCHER_ADMIN_25:,}` (`Rp{PRICE_VOUCHER_ADMIN_25 // 25:,}` / voucher)\n\n"
+            "Pilih paket atau jumlah voucher di bawah:"
+        )
+    else:
+        kb.add(InlineKeyboardButton(f"🎟️ Beli 1 Voucher — Rp{PRICE_VOUCHER_USER:,}", callback_data="vbuy:1"))
+        kb.add(InlineKeyboardButton("✏️ Beli Lebih dari 1 (Input Jumlah)", callback_data="vbuy:custom"))
+        kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+        text = (
+            "🎟️ *Voucher Masa Aktif Aurora Module*\n\n"
+            f"💰 *Harga Ecer:* `Rp{PRICE_VOUCHER_USER:,}` / voucher\n\n"
+            "Setelah pembayaran dikonfirmasi, admin akan menginput voucher masa aktif Anda ke server dan bot akan mengirim notifikasi saat sudah aktif.\n\n"
+            "Pilih jumlah pembelian di bawah:"
+        )
+    return text, kb
+
+
+def notify_owner_voucher_paid(oid: str, pay_method: str, proof_file_id: str = ""):
+    row = db.execute(
+        "SELECT user_id, chat_id, username, role, qty, unit_price, amount, status FROM voucher_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return
+    uid, _, uname, role, qty, unit_price, amt, _ = row
+    uname_lbl = f"@{uname}" if uname else "(tanpa username)"
+    role_lbl = "👑 Admin" if role == "admin" else "👤 User Biasa"
+    _, _, tier_lbl = calc_voucher_price(qty, role == "admin")
+    header = "🎟️ [BUKTI QRIS] ORDER VOUCHER AURORA MODULE" if proof_file_id else "🎟️ [LUNAS] ORDER VOUCHER AURORA MODULE"
+    body = (
+        f"{header}\n\n"
+        f"• Order ID: #{oid}\n"
+        f"• Pembeli: {uname_lbl} (ID: {uid})\n"
+        f"• Status: {role_lbl}\n"
+        f"• Paket: {qty} Voucher ({tier_lbl} @ Rp{unit_price:,})\n"
+        f"• Total Bayar: Rp{amt:,}\n"
+        f"• Metode: {pay_method}\n\n"
+        "Silakan input voucher manual di server Anda, lalu klik tombol Done / Approved di bawah."
+    )
+    kb = InlineKeyboardMarkup()
+    if proof_file_id:
+        kb.row(
+            InlineKeyboardButton("✅ Done / Approved", callback_data=f"vadm:done:{oid}"),
+            InlineKeyboardButton("❌ Tolak", callback_data=f"vadm:reject:{oid}"),
+        )
+        bot.send_photo(ADMIN_ID, proof_file_id, caption=body, reply_markup=kb)
+    else:
+        kb.add(InlineKeyboardButton("✅ Done / Approved (Sudah Diinput)", callback_data=f"vadm:done:{oid}"))
+        kb.add(InlineKeyboardButton("💸 Refund ke User", callback_data=f"refund:voucher:{oid}"))
+        bot.send_message(ADMIN_ID, body, reply_markup=kb)
+
+
+def create_voucher_order_and_invoice(uid: int, chat_id: int, username: str, qty: int):
+    uname = (username or "").lstrip("@")
+    is_vadm = is_voucher_admin(uname)
+    unit_price, base_total, tier_lbl = calc_voucher_price(qty, is_vadm)
+    qris_amt = with_unique_code(base_total)
+    oid = f"AV{int(time.time()) % 100000}"
+    if db.execute("SELECT 1 FROM voucher_orders WHERE order_id=?", (oid,)).fetchone():
+        oid = f"AV{int(time.time()) % 100000}{random.randint(10, 99)}"
+    role = "admin" if is_vadm else "user"
+    db.execute(
+        """INSERT INTO voucher_orders(order_id, user_id, chat_id, username, role, qty, unit_price, amount, pay_method, status, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (oid, uid, chat_id, uname, role, qty, unit_price, qris_amt, "", "waiting_payment", int(time.time())),
+    )
+    db.commit()
+    user_state[uid] = {"step": "wait_voucher_proof", "order_id": oid}
+    bal = get_balance(uid)
+    stars = idr_to_stars(base_total)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:voucher:{oid}"))
+    if bal >= base_total:
+        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{base_total:,})", callback_data=f"paybal:voucher:{oid}"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Voucher", callback_data="tool:voucher"))
+    role_line = f"Status: *👑 Admin* (`{tier_lbl}`)\n" if is_vadm else ""
+    caption = (
+        f"🎟️ *Invoice Voucher Masa Aktif Aurora Module — #{oid}*\n\n"
+        f"{role_line}"
+        f"• Jumlah: *{qty} Voucher* (`Rp{unit_price:,}` / voucher)\n"
+        f"• Total Saldo Wallet: *Rp{base_total:,}* (Saldo Anda: `Rp{bal:,}`)\n"
+        f"• Total QRIS (kode unik): *Rp{qris_amt:,}*\n"
+        f"• Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
+        "⚠️ Jika transfer QRIS, *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer ke chat ini (atau klik *Bayar Stars / Saldo*)."
+    )
+    with open(QRIS_PATH, "rb") as q:
+        bot.send_photo(chat_id, q, caption=caption, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.message_handler(commands=["voucher"])
+def cmd_voucher(msg):
+    text, kb = build_voucher_menu(msg.from_user.username or "")
+    bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:voucher")
+def cb_voucher_menu(c):
+    user_state.pop(c.from_user.id, None)
+    text, kb = build_voucher_menu(c.from_user.username or "")
+    bot.answer_callback_query(c.id)
+    try:
+        bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+    except Exception:
+        bot.send_message(c.message.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("vbuy:"))
+def cb_voucher_buy(c):
+    uid = c.from_user.id
+    uname = c.from_user.username or ""
+    is_vadm = is_voucher_admin(uname)
+    val = c.data.split(":", 1)[1]
+    if val == "custom":
+        user_state[uid] = {"step": "wait_voucher_qty"}
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("⬅️ Batal", callback_data="tool:voucher"))
+        if is_vadm:
+            prompt = (
+                "✏️ *Input Jumlah Voucher (Admin)*\n\n"
+                f"• 1–4 voucher: `Rp{PRICE_VOUCHER_ADMIN_RETAIL:,}` / voucher\n"
+                f"• 5–24 voucher: `Rp{PRICE_VOUCHER_ADMIN_BULK:,}` / voucher\n"
+                f"• 25 voucher: `Rp{PRICE_VOUCHER_ADMIN_25:,}`\n\n"
+                "Ketik angka jumlah voucher yang ingin dibeli (contoh: `3` atau `12`):"
+            )
+        else:
+            prompt = (
+                "✏️ *Input Jumlah Voucher*\n\n"
+                f"Harga ecer: `Rp{PRICE_VOUCHER_USER:,}` / voucher.\n"
+                "Ketik angka jumlah voucher yang ingin dibeli (contoh: `2`):"
+            )
+        bot.answer_callback_query(c.id)
+        try:
+            bot.edit_message_text(prompt, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+        except Exception:
+            bot.send_message(c.message.chat.id, prompt, parse_mode="Markdown", reply_markup=kb)
+        return
+    try:
+        qty = int(val)
+    except ValueError:
+        return bot.answer_callback_query(c.id, "Jumlah tidak valid.", show_alert=True)
+    if qty < 1 or qty > 100:
+        return bot.answer_callback_query(c.id, "Jumlah harus antara 1–100.", show_alert=True)
+    if not is_vadm and qty in (5, 10, 15, 20, 25):
+        return bot.answer_callback_query(c.id, "Paket ini khusus Admin terdaftar.", show_alert=True)
+    bot.answer_callback_query(c.id, f"Menyiapkan invoice {qty} voucher...")
+    create_voucher_order_and_invoice(uid, c.message.chat.id, uname, qty)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("vadm:"))
+def cb_voucher_admin_action(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    parts = c.data.split(":")
+    if len(parts) != 3:
+        return
+    _, act, oid = parts
+    row = db.execute(
+        "SELECT user_id, chat_id, username, role, qty, unit_price, amount, status FROM voucher_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return bot.answer_callback_query(c.id, "Order voucher tidak ditemukan.", show_alert=True)
+    uid, chat_id, uname, role, qty, unit_price, amt, status = row
+
+    if act == "done":
+        with wallet_lock:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute(
+                "UPDATE voucher_orders SET status='done' WHERE order_id=? AND status IN ('paid','waiting_verify')",
+                (oid,),
+            )
+            if cur.rowcount != 1:
+                db.rollback()
+                return bot.answer_callback_query(c.id, f"Order #{oid} sudah diproses (status: {status}).", show_alert=True)
+            db.commit()
+        bot.answer_callback_query(c.id, f"Order #{oid} ditandai DONE / APPROVED!")
+        done_stamp = f"\n\n✅ DONE / APPROVED — Voucher ({qty}x) sudah diinput ke server."
+        try:
+            if c.message.photo:
+                bot.edit_message_caption((c.message.caption or "") + done_stamp, c.message.chat.id, c.message.message_id)
+            else:
+                bot.edit_message_text((c.message.text or "") + done_stamp, c.message.chat.id, c.message.message_id)
+        except Exception:
+            pass
+        try:
+            bot.send_message(
+                chat_id,
+                f"✅ *Voucher Masa Aktif Aurora Module AKTIF!*\n\n"
+                f"• Order: `#{oid}`\n"
+                f"• Jumlah: *{qty} Voucher*\n"
+                f"• Status: *Done / Approved oleh Admin*\n\n"
+                "Voucher masa aktif Anda telah berhasil diinput ke server. Terima kasih telah menggunakan layanan AuroraX!",
+                parse_mode="Markdown",
+            )
+        except Exception:
+            pass
+        try:
+            post_channel_testi(
+                "🎟️ VOUCHER AURORA MODULE AKTIF",
+                oid,
+                uid,
+                f"Voucher Aurora Module ({qty}x)",
+                "Done / Approved oleh Admin ✅",
+            )
+        except Exception:
+            pass
+    elif act == "reject":
+        with wallet_lock:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute(
+                "UPDATE voucher_orders SET status='rejected' WHERE order_id=? AND status='waiting_verify'",
+                (oid,),
+            )
+            if cur.rowcount != 1:
+                db.rollback()
+                return bot.answer_callback_query(c.id, f"Order #{oid} sudah diproses (status: {status}).", show_alert=True)
+            db.commit()
+        bot.answer_callback_query(c.id, f"Order #{oid} ditolak.")
+        rej_stamp = "\n\n❌ DITOLAK oleh Admin."
+        try:
+            if c.message.photo:
+                bot.edit_message_caption((c.message.caption or "") + rej_stamp, c.message.chat.id, c.message.message_id)
+            else:
+                bot.edit_message_text((c.message.text or "") + rej_stamp, c.message.chat.id, c.message.message_id)
+        except Exception:
+            pass
+        try:
+            bot.send_message(
+                chat_id,
+                f"❌ Pembayaran Order Voucher *#{oid}* ditolak admin.\n"
+                "Jika terjadi kesalahan, silakan hubungi admin atau buat order ulang.",
+                parse_mode="Markdown",
+            )
+        except Exception:
+            pass
+
+
 @bot.callback_query_handler(func=lambda c: c.data.startswith("paystars:"))
 def cb_pay_stars(c):
     uid = c.from_user.id
@@ -1484,6 +1758,7 @@ def cb_pay_stars(c):
         "smali": ("smali_orders", f"Smali Patcher #{oid}", "Patch services.jar + Auto-Deodex modul ZIP siap flash."),
         "extract": ("extract_orders", f"Extract Partisi ROM #{oid}", "Ekstrak partisi boot/init_boot/vbmeta dari ROM ZIP."),
         "brand": ("brand_orders", f"Custom Brand GKI #{oid}", "Generator modul ZIP Custom Brand GKI 5.10-6.12."),
+        "voucher": ("voucher_orders", f"Voucher Aurora Module #{oid}", "Voucher masa aktif Aurora Module."),
     }
     if kind not in tbl_meta:
         return bot.answer_callback_query(c.id, "Jenis order tidak dikenal.")
@@ -1528,7 +1803,7 @@ def on_pre_checkout(q):
         if len(parts) != 3 or parts[0] != "stars":
             return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Payload pembayaran tidak valid.")
         _, kind, oid = parts
-        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders"}
+        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "voucher": "voucher_orders"}
         tbl = tbl_map.get(kind)
         if not tbl:
             return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Jenis order tidak dikenal.")
@@ -1584,7 +1859,7 @@ def on_successful_stars_payment(msg):
         if len(parts) != 3 or parts[0] != "stars":
             return _emergency_refund_stars("Payload invoice tidak valid")
         _, kind, oid = parts
-        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders"}
+        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "voucher": "voucher_orders"}
         tbl = tbl_map.get(kind)
         if not tbl:
             return _emergency_refund_stars(f"Jenis order tidak dikenal ({kind})", oid)
@@ -1652,6 +1927,16 @@ def on_successful_stars_payment(msg):
         elif kind == "brand":
             bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Brand GKI Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
             deliver_gki_brand_module(oid)
+        elif kind == "voucher":
+            db.execute("UPDATE voucher_orders SET pay_method=? WHERE order_id=?", (f"Telegram Stars ({stars_paid} ⭐)", oid))
+            db.commit()
+            bot.send_message(
+                chat_id,
+                f"⭐ Pembayaran *{stars_paid} Stars* diterima untuk Order Voucher *#{oid}*!\n"
+                "Admin sudah menerima notifikasi untuk menginput voucher masa aktif Anda ke server. Anda akan dikabari begitu selesai.",
+                parse_mode="Markdown",
+            )
+            notify_owner_voucher_paid(oid, pay_method=f"Telegram Stars ({stars_paid} ⭐)")
     except Exception as e:
         try:
             db.rollback()
@@ -1705,6 +1990,29 @@ def pay_with_balance(c):
         user_state.pop(uid, None)
         bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
         deliver_gki_brand_module(oid)
+    elif kind == "voucher":
+        row = db.execute(
+            "SELECT user_id, chat_id, qty, unit_price, role, status FROM voucher_orders WHERE order_id=?",
+            (oid,),
+        ).fetchone()
+        if not row or row[0] != uid or row[5] != "waiting_payment":
+            return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
+        _, chat_id, qty, unit_price, role, _ = row
+        _, base_total, _ = calc_voucher_price(qty, role == "admin")
+        ok_pay, err_pay = atomic_charge_order("voucher_orders", oid, uid, base_total, next_status="paid")
+        if not ok_pay:
+            return bot.answer_callback_query(c.id, err_pay, show_alert=True)
+        db.execute("UPDATE voucher_orders SET pay_method='Saldo Wallet' WHERE order_id=?", (oid,))
+        db.commit()
+        user_state.pop(uid, None)
+        bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{base_total:,})!")
+        bot.send_message(
+            chat_id,
+            f"✅ Pembayaran Saldo (*Rp{base_total:,}*) diterima untuk Order Voucher *#{oid}* ({qty}x)!\n"
+            "Admin sudah menerima notifikasi untuk menginput voucher masa aktif Anda ke server. Anda akan dikabari begitu selesai.",
+            parse_mode="Markdown",
+        )
+        notify_owner_voucher_paid(oid, pay_method="Saldo Wallet")
     elif kind == "smali":
         row = db.execute(
             "SELECT user_id, chat_id, jar_source, api, patches, amount, status FROM smali_orders WHERE order_id=?",
@@ -1784,7 +2092,7 @@ def cb_admin_refund(c):
     if c.from_user.id != ADMIN_ID:
         return
     _, kind, oid = c.data.split(":")
-    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders"}
+    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "voucher": "voucher_orders"}
     tbl = tbl_map.get(kind)
     if not tbl:
         return bot.answer_callback_query(c.id, "Jenis order tidak dikenal.")
@@ -3671,6 +3979,46 @@ def list_test_users(msg):
     bot.reply_to(msg, "*Daftar Tester Gratis (Bebas QRIS):*\n" + text, parse_mode="Markdown")
 
 
+@bot.message_handler(commands=["addvadmin"])
+def cmd_add_voucher_admin(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    parts = msg.text.split()
+    if len(parts) != 2:
+        return bot.reply_to(msg, "Format: `/addvadmin @username` (contoh: `/addvadmin budi123`)", parse_mode="Markdown")
+    u = add_voucher_admin(parts[1])
+    bot.reply_to(
+        msg,
+        f"👑 Username `@{u}` ditambahkan sebagai *Admin Voucher Aurora Module*.\n"
+        f"Tarif aktif: Ecer `Rp{PRICE_VOUCHER_ADMIN_RETAIL:,}`, Paket 5–24 `Rp{PRICE_VOUCHER_ADMIN_BULK:,}`/pcs, Paket 25 `Rp{PRICE_VOUCHER_ADMIN_25:,}`.",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(commands=["delvadmin"])
+def cmd_del_voucher_admin(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    parts = msg.text.split()
+    if len(parts) != 2:
+        return bot.reply_to(msg, "Format: `/delvadmin @username`", parse_mode="Markdown")
+    u = parts[1].lstrip("@").lower()
+    ok = del_voucher_admin(u)
+    if ok:
+        bot.reply_to(msg, f"Username `@{u}` dihapus dari daftar *Admin Voucher* (kembali ke tarif user biasa Rp{PRICE_VOUCHER_USER:,}).", parse_mode="Markdown")
+    else:
+        bot.reply_to(msg, f"Username `@{u}` tidak ditemukan di daftar Admin Voucher.", parse_mode="Markdown")
+
+
+@bot.message_handler(commands=["listvadmin"])
+def cmd_list_voucher_admins(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    rows = list_voucher_admins()
+    text = "\n".join(f"- `@{u}`" for u in rows) or "(kosong)"
+    bot.reply_to(msg, "*👑 Daftar Admin Voucher Aurora Module:*\n" + text, parse_mode="Markdown")
+
+
 @bot.message_handler(commands=["listdevice"])
 def list_device(msg):
     if msg.from_user.id != ADMIN_ID:
@@ -3999,6 +4347,17 @@ def handle_text(msg):
             bot.reply_to(msg, f"Parameter tersimpan, tapi {info}")
         return
 
+    if step == "wait_voucher_qty":
+        if not txt.isdigit():
+            return bot.reply_to(msg, "Masukkan angka jumlah voucher yang valid (contoh: `2` atau `10`).", parse_mode="Markdown")
+        qty = int(txt)
+        is_vadm = is_voucher_admin(msg.from_user.username or "")
+        max_q = 25 if is_vadm else 20
+        if qty < 1 or qty > max_q:
+            return bot.reply_to(msg, f"Jumlah voucher harus antara `1` sampai `{max_q}`.", parse_mode="Markdown")
+        user_state.pop(uid, None)
+        return create_voucher_order_and_invoice(uid, msg.chat.id, msg.from_user.username or "", qty)
+
     if step == "wait_gki_brand":
         if not SAFE_BRAND.match(txt):
             return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
@@ -4259,6 +4618,21 @@ def recv_proof(msg):
         )
         bot.send_photo(ADMIN_ID, msg.photo[-1].file_id, caption=f"Bukti Top-Up #{tid}\nUser: {uid}\nNominal: Rp{row[0]:,}", reply_markup=kb)
         return bot.reply_to(msg, f"Bukti Top-Up #{tid} diterima. Menunggu verifikasi admin.")
+    if st.get("step") == "wait_voucher_proof":
+        oid = st["order_id"]
+        user_state.pop(uid, None)
+        row = db.execute("SELECT status FROM voucher_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[0] != "waiting_payment":
+            return
+        db.execute("UPDATE voucher_orders SET status='waiting_verify', pay_method='QRIS' WHERE order_id=?", (oid,))
+        db.commit()
+        notify_owner_voucher_paid(oid, pay_method="QRIS", proof_file_id=msg.photo[-1].file_id)
+        return bot.reply_to(
+            msg,
+            f"✅ Bukti transfer Order Voucher *#{oid}* diterima!\n"
+            "Admin sedang memverifikasi pembayaran dan menginput voucher masa aktif Anda ke server. Bot akan mengirim notifikasi setelah selesai.",
+            parse_mode="Markdown",
+        )
     if st.get("step") == "wait_brand_proof":
         oid = st["order_id"]
         user_state.pop(uid, None)
