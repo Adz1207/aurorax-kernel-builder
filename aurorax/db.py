@@ -1,6 +1,6 @@
 import sqlite3
 import threading
-from aurorax.config import DEFAULT_CATALOG, classify_device_brand, infer_rom_family
+from aurorax.config import DEFAULT_CATALOG, DEFAULT_CATALOG_SHAS, classify_device_brand, infer_rom_family
 
 db_lock = threading.RLock()
 
@@ -203,22 +203,25 @@ for _alter_sql in (
     except sqlite3.OperationalError:
         pass
 for row in DEFAULT_CATALOG:
+    pin_sha = DEFAULT_CATALOG_SHAS.get((row[2], row[3]), "")
     db.execute(
-        """INSERT INTO catalog(codename, label, repo, branch, defconfig, image)
-           VALUES (?,?,?,?,?,?)
+        """INSERT INTO catalog(codename, label, repo, branch, defconfig, image, commit_sha)
+           VALUES (?,?,?,?,?,?,?)
            ON CONFLICT(codename) DO UPDATE SET
              label=excluded.label, repo=excluded.repo, branch=excluded.branch,
-             defconfig=excluded.defconfig, image=excluded.image""",
-        row,
+             defconfig=excluded.defconfig, image=excluded.image,
+             commit_sha=CASE WHEN catalog.commit_sha IS NULL OR catalog.commit_sha='' THEN excluded.commit_sha ELSE catalog.commit_sha END""",
+        (*row, pin_sha),
     )
     rf = infer_rom_family(row[1], row[2], row[3])
     db.execute(
-        """INSERT INTO catalog_rom(codename, rom_family, label, repo, branch, defconfig, image)
-           VALUES (?,?,?,?,?,?,?)
+        """INSERT INTO catalog_rom(codename, rom_family, label, repo, branch, defconfig, image, commit_sha)
+           VALUES (?,?,?,?,?,?,?,?)
            ON CONFLICT(codename, rom_family) DO UPDATE SET
              label=excluded.label, repo=excluded.repo, branch=excluded.branch,
-             defconfig=excluded.defconfig, image=excluded.image""",
-        (row[0], rf, row[1], row[2], row[3], row[4], row[5]),
+             defconfig=excluded.defconfig, image=excluded.image,
+             commit_sha=CASE WHEN catalog_rom.commit_sha IS NULL OR catalog_rom.commit_sha='' THEN excluded.commit_sha ELSE catalog_rom.commit_sha END""",
+        (row[0], rf, row[1], row[2], row[3], row[4], row[5], pin_sha),
     )
 db.commit()
 

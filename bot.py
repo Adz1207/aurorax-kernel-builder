@@ -133,6 +133,7 @@ from aurorax.db import (  # noqa: E402
     atomic_charge_order,
 )
 from aurorax.net import (  # noqa: E402
+    gh_get,
     is_safe_public_url,
     safe_http_request,
     preflight_check_rom_zip,
@@ -3501,20 +3502,34 @@ def set_repo(msg):
     if len(parts) != 6:
         return bot.reply_to(msg, "Format: `/setrepo ORDER_ID owner/repo branch defconfig Image.gz`", parse_mode="Markdown")
     _, oid, repo, branch, defconfig, image = parts
-    if not (SAFE_REPO.match(repo) and SAFE_TOKEN.match(branch) and SAFE_TOKEN.match(defconfig) and image in ("Image.gz", "Image.gz-dtb")):
-        return bot.reply_to(msg, "Parameter tidak valid (image harus `Image.gz` atau `Image.gz-dtb`).", parse_mode="Markdown")
-    row = db.execute("SELECT codename, label, status FROM orders_v3 WHERE order_id=?", (oid,)).fetchone()
+    if not (SAFE_REPO.match(repo) and SAFE_TOKEN.match(branch) and SAFE_TOKEN.match(defconfig) and image in ("Image", "Image.gz", "Image.gz-dtb")):
+        return bot.reply_to(msg, "Parameter tidak valid (image harus `Image`, `Image.gz`, atau `Image.gz-dtb`).", parse_mode="Markdown")
+    row = db.execute("SELECT codename, label, rom_info, status FROM orders_v3 WHERE order_id=?", (oid,)).fetchone()
     if not row:
         return bot.reply_to(msg, f"Order `{oid}` tidak ditemukan.", parse_mode="Markdown")
-    codename, label, _ = row
-    db.execute("INSERT OR REPLACE INTO catalog VALUES (?,?,?,?,?,?)", (codename, label, repo, branch, defconfig, image))
+    codename, label, rom_info, _ = row
+    c_obj = gh_get(f"/repos/{repo}/commits/{branch}")
+    pin_sha = (c_obj or {}).get("sha", "") if isinstance(c_obj, dict) else ""
+    if not pin_sha and re.match(r"^[0-9a-fA-F]{40}$", branch):
+        pin_sha = branch
     db.execute(
-        "UPDATE orders_v3 SET repo=?, branch=?, defconfig=?, image=? WHERE order_id=?",
-        (repo, branch, defconfig, image, oid),
+        """INSERT INTO catalog(codename, label, repo, branch, defconfig, image, commit_sha)
+           VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(codename) DO UPDATE SET
+             label=excluded.label, repo=excluded.repo, branch=excluded.branch,
+             defconfig=excluded.defconfig, image=excluded.image, commit_sha=excluded.commit_sha""",
+        (codename, label, repo, branch, defconfig, image, pin_sha),
+    )
+    rf = "oneui" if "one ui" in (rom_info or "").lower() else ("miui" if any(k in (rom_info or "").lower() for k in ("miui", "hyperos")) else ("coloros" if any(k in (rom_info or "").lower() for k in ("coloros", "oxygen", "realme")) else "aosp"))
+    upsert_catalog_rom(codename, rf, label, repo, branch, defconfig, image, commit_sha=pin_sha)
+    db.execute(
+        "UPDATE orders_v3 SET repo=?, branch=?, defconfig=?, image=?, commit_sha=? WHERE order_id=?",
+        (repo, branch, defconfig, image, pin_sha, oid),
     )
     db.commit()
     send_qris_for_order(oid)
-    bot.reply_to(msg, f"Repo untuk `{codename}` disimpan ke katalog permanen & QRIS sudah dikirim ke user Order #{oid}!", parse_mode="Markdown")
+    sha_lbl = f" @ `{pin_sha[:7]}`" if pin_sha else ""
+    bot.reply_to(msg, f"Repo untuk `{codename}` (`{rf}`{sha_lbl}) disimpan ke katalog permanen (pinned SHA) & tagihan sudah dikirim ke user Order #{oid}!", parse_mode="Markdown")
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("dev:"))

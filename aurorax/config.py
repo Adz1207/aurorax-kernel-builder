@@ -184,6 +184,38 @@ DEFAULT_CATALOG = [
     ("rmx2001", "Realme 6 ( RMX2001 )", "realme-mt6785-devs/android_kernel_realme_mt6785", "lineage-24.0", "k85v1_64_k419_defconfig", "Image.gz"),
 ]
 
+# Pinned 40-char commit SHA untuk setiap (repo, branch) di DEFAULT_CATALOG agar build selalu reproducible
+DEFAULT_CATALOG_SHAS = {
+    ("A04-Trees-and-ROMs/android_kernel_samsung_a04", "lineage-22.2"): "a112ae5ab930045c39d3466a4e7c819b061c7c73",
+    ("DaunScape/android_kernel_samsung_a51", "lineage-22.1"): "611a7ffb2498554814ad23f7aab4ac0d669eca0e",
+    ("EmanuelCN/kernel_xiaomi_sm8250", "staging"): "fe757d7ce25ddec8a29aeaab6018d83815e09b8c",
+    ("FlopKernel-Series/flop_trinket-mi_kernel", "floppy-unity"): "6fc28c03cbc30aa0c78f207eb25478bfc4bb5c7d",
+    ("LineageOS/android_kernel_asus_sdm660", "lineage-24.0"): "796bb6ddc67d9595400670a1949b51d3e2770b80",
+    ("LineageOS/android_kernel_samsung_a71", "lineage-24.0"): "1ba7a90fd164cd9e1137d72e63949178e73afc51",
+    ("LineageOS/android_kernel_samsung_sm7125", "lineage-24.0"): "27e3ac7947d5b00296ae49abcb96ca5238690ad8",
+    ("LineageOS/android_kernel_samsung_sm7325", "lineage-24.0"): "9f7591664c86d438f729cf3cad888a11745a8fcf",
+    ("Samsung-Galaxy-A13-A135F-Development/android_kernel_samsung_exynos850", "lineage-24.0"): "6e7aadd53cb02d109da85decebb2224f9f9fe214",
+    ("alvandot/android_kernel_samsung_exynos9820", "main"): "224e5999e76bfb04026bd9a9e2589ec8fe4543d5",
+    ("asterixiverz/kernel_xiaomi_fog-msm4.19", "4.19"): "40da2dafd1bc775f9acdd5791a28f169fe6ce5a3",
+    ("async202/android_kernel_tecno_le7n", "master"): "97114be646ed35c538670612e8d0d4e0acf21a33",
+    ("chaldeaprjkt/kernel_xiaomi_vayu", "main"): "dc5807de5313b9f46595015d7db5c45ba6fa8d60",
+    ("clarencelol/kernel_xiaomi_sm6250", "kinesis-v29"): "427fbc703eb984d471fa7a457c323884010f2300",
+    ("dereference23/kernel_xiaomi_sm6375", "main"): "f4b8a13a43a130a9aab83cc985ce4d4421291ae6",
+    ("greenforce-project/kernel_xiaomi_citrus_sm6115", "qti-perf"): "7c8816bb9c3b518ce80802057c53806a0f514393",
+    ("greenforce-project/kernel_xiaomi_spes_sm6225", "qti-perf"): "51610fb247b88900d49933baabc57d324e639c5e",
+    ("mayuresh2543/kernel_xiaomi_stone", "17"): "a2ddfb5aa8ba27212a61ca392845c7daba09b025",
+    ("pix106/android_kernel_xiaomi_southwest-4.19", "main-dynamic"): "aff10f12ab6019dffffbc9e92785fb221e678c8e",
+    ("realahnet/android_kernel_samsung_a32", "stock/A325FXXSADXG1"): "9c91f8093f00869692e2ead2d00d09e20b9f25e8",
+    ("realme-mt6785-devs/android_kernel_realme_mt6785", "lineage-24.0"): "f957aea259276cf05288ffa13dc3167dd5f2183d",
+    ("rsuntk/android_kernel_samsung_a12s", "C"): "001b8fb6f0709e88e107537642bd180aada88440",
+    ("salvogiangri/android_kernel_samsung_sm7325", "sep-17/stock"): "03a555d60422e3dc68ce19353eea90805eef347e",
+    ("silont-project/kernel_xiaomi_rosemary", "saponaria-r3"): "e7f00bb249ee0340c00dacb017ebc3d18ea65d2c",
+    ("stormbreaker-project/kernel_xiaomi_surya", "staging/main"): "07843c4a74f3fde3df48b941091ce41141fe886d",
+    ("xiaomi-begonia-dev/android_kernel_xiaomi_mt6785", "fifteen"): "80d45b2c963e6a9e558988b130d938ea612b40ec",
+    ("xiaomi-sdm678/android_kernel_xiaomi_mojito", "15"): "05796f9b9df0fdea41af9e78540f5a6a4e6a4180",
+    ("zelodev/kernel_xiaomi_sm6150", "zelo-13"): "3a76e1d51eb31b8173558dc3bd25a7c3ed4a790d",
+}
+
 
 PAGE_SIZE = 5
 BRAND_GROUPS = [
