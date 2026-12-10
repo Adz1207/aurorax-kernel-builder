@@ -1157,7 +1157,7 @@ def ask_priority(chat_id: int, st: dict, msg_id: int = None):
 def persistent_bottom_kb() -> ReplyKeyboardMarkup:
     rkb = ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
     rkb.row(KeyboardButton("⚡ Buka Menu Utama"))
-    rkb.row(KeyboardButton("👤 Profil & Referral"), KeyboardButton("🔍 Cek boot.img"))
+    rkb.row(KeyboardButton("👤 Profil & Referral"), KeyboardButton("🎟️ Beli Voucher"))
     return rkb
 
 
@@ -4298,6 +4298,10 @@ def handle_text(msg):
         if txt == "👤 Profil & Referral":
             user_state.pop(uid, None)
             text, kb = build_profile_view(msg.from_user)
+            return bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+        if txt == "🎟️ Beli Voucher":
+            user_state.pop(uid, None)
+            text, kb = build_voucher_menu(msg.from_user.username or "")
             return bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
         if txt == "🔍 Cek boot.img":
             user_state[uid] = {"step": "wait_boot_scan"}
