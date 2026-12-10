@@ -1,10 +1,13 @@
+import base64
+from datetime import datetime, timezone
 import ipaddress
 import re
 import socket
 import struct
 import urllib.parse
 import requests
-from aurorax.config import ALLOWED_PARTS, SAFE_REPO, SAFE_TOKEN
+from aurorax.config import ALLOWED_PARTS, GH_TOKEN, ROM_TYPE_MAP, SAFE_REPO, SAFE_TOKEN, TRUSTED_OWNERS
+from aurorax.db import get_repo_feedback_stats, is_commit_banned
 
 def _is_global_ip(addr: str) -> bool:
     try:
@@ -258,54 +261,182 @@ def preflight_check_rom_zip(url: str, wanted_parts: list) -> dict:
         return fallback
 
 
-def detect_defconfig(repo: str, branch: str, codename: str) -> str:
+def gh_get(path: str, **params):
     hdrs = {"Accept": "application/vnd.github+json"}
-    for sub, prefix in (("arch/arm64/configs/vendor", "vendor/"), ("arch/arm64/configs", "")):
-        try:
-            r = requests.get(
-                f"https://api.github.com/repos/{repo}/contents/{sub}?ref={branch}",
-                headers=hdrs,
-                timeout=8,
-            )
-            if r.status_code != 200:
-                continue
-            names = [item["name"] for item in r.json() if isinstance(item, dict) and item.get("type") == "file"]
-            for pat in (f"{codename}-perf_defconfig", f"{codename}_defconfig"):
-                if pat in names:
-                    return prefix + pat
-            for n in names:
-                if codename in n.lower() and n.endswith("_defconfig"):
-                    return prefix + n
-        except Exception:
-            continue
-    return f"vendor/{codename}-perf_defconfig"
-
-
-def search_github_candidates(codename: str) -> list:
-    hdrs = {"Accept": "application/vnd.github+json"}
-    q = f"kernel {codename} 4.19"
+    if GH_TOKEN:
+        hdrs["Authorization"] = f"Bearer {GH_TOKEN}"
     try:
-        r = requests.get(
-            "https://api.github.com/search/repositories",
-            params={"q": q, "sort": "stars", "per_page": 5},
-            headers=hdrs,
-            timeout=10,
-        )
-        if r.status_code != 200:
-            return []
-        items = r.json().get("items", [])[:3]
+        r = requests.get(f"https://api.github.com{path}", params=params or None, headers=hdrs, timeout=10)
+        return r.json() if r.status_code == 200 else None
     except Exception:
-        return []
+        return None
 
-    out = []
-    for it in items:
-        repo = it.get("full_name", "")
-        branch = it.get("default_branch", "main")
-        if not (SAFE_REPO.match(repo) and SAFE_TOKEN.match(branch)):
+
+def kernel_version(repo: str, ref: str):
+    j = gh_get(f"/repos/{repo}/contents/Makefile", ref=ref)
+    if not isinstance(j, dict) or "content" not in j:
+        return None
+    t = base64.b64decode(j["content"]).decode("utf-8", errors="ignore")
+    m = [re.search(rf"^{k}\s*=\s*(\d+)", t, re.M) for k in ("VERSION", "PATCHLEVEL", "SUBLEVEL")]
+    return tuple(int(x.group(1)) for x in m) if all(m) else None
+
+
+def detect_defconfig_exact(repo: str, ref: str, codename: str):
+    """Cari defconfig yang cocok tepat dengan codename sebagai kata utuh (tanpa fallback tebakan)."""
+    word_pat = re.compile(rf"(^|[-_]){re.escape(codename.lower())}([-_]|$)")
+    for sub, prefix in (
+        ("arch/arm64/configs/vendor/xiaomi", "vendor/xiaomi/"),
+        ("arch/arm64/configs/vendor", "vendor/"),
+        ("arch/arm64/configs", ""),
+    ):
+        items = gh_get(f"/repos/{repo}/contents/{sub}", ref=ref)
+        if not isinstance(items, list):
             continue
-        defcfg = detect_defconfig(repo, branch, codename)
-        if not SAFE_TOKEN.match(defcfg):
-            defcfg = f"{codename}_defconfig"
-        out.append((repo, branch, defcfg, "Image.gz"))
-    return out
+        names = [it["name"] for it in items if isinstance(it, dict) and it.get("type") == "file" and it["name"].endswith("_defconfig")]
+        for exact in (f"{codename}-perf_defconfig", f"{codename}_defconfig"):
+            if exact in names:
+                return prefix + exact
+        for n in names:
+            stem = n[: -len("_defconfig")].lower()
+            if word_pat.search(stem):
+                return prefix + n
+    return None
+
+
+def derive_image_from_defconfig(repo: str, ref: str, defconfig: str) -> str:
+    j = gh_get(f"/repos/{repo}/contents/arch/arm64/configs/{defconfig}", ref=ref)
+    if isinstance(j, dict) and "content" in j:
+        txt = base64.b64decode(j["content"]).decode("utf-8", errors="ignore")
+        if "CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE=y" in txt:
+            return "Image.gz-dtb"
+    return "Image.gz"
+
+
+def detect_defconfig(repo: str, branch: str, codename: str) -> str:
+    return detect_defconfig_exact(repo, branch, codename) or ""
+
+
+def vet_repo_candidate(codename: str, it: dict, rom_keywords: tuple, target_ver=None):
+    if it.get("archived") or it.get("disabled"):
+        return None
+    pushed_at = it.get("pushed_at") or ""
+    if not pushed_at:
+        return None
+    try:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(pushed_at.replace("Z", "+00:00"))).days
+    except Exception:
+        return None
+    if age > 730:
+        return None
+    repo = it.get("full_name", "")
+    if not SAFE_REPO.match(repo):
+        return None
+    repo_name = repo.split("/", 1)[1].lower()
+    word_pat = re.compile(rf"(^|[-_]){re.escape(codename.lower())}([-_]|$)")
+    repo_matches_word = bool(word_pat.search(repo_name))
+
+    br_data = gh_get(f"/repos/{repo}/branches", per_page=100)
+    if not isinstance(br_data, list):
+        return None
+    branches = [b["name"] for b in br_data if isinstance(b, dict) and b.get("name") and SAFE_TOKEN.match(b["name"])]
+    cand_branches = [b for b in branches if any(k in b.lower() for k in rom_keywords)]
+    if not cand_branches:
+        return None
+    br = cand_branches[0]
+
+    kver = kernel_version(repo, br)
+    if not kver:
+        return None
+    allowed_maj_min = {target_ver[:2]} if (target_ver and target_ver[:2] in {(4, 14), (4, 19), (5, 4)}) else {(4, 19)}
+    if kver[:2] not in allowed_maj_min:
+        return None
+
+    dc = detect_defconfig_exact(repo, br, codename)
+    if not dc or not SAFE_TOKEN.match(dc):
+        return None
+    if not repo_matches_word and not word_pat.search(dc.lower()):
+        return None
+
+    c_obj = gh_get(f"/repos/{repo}/commits/{br}")
+    sha = (c_obj or {}).get("sha", "")
+    if not sha or len(sha) < 7 or is_commit_banned(repo, sha):
+        return None
+
+    image = derive_image_from_defconfig(repo, br, dc)
+    score = 0
+    reasons = [f"kver {kver[0]}.{kver[1]}.{kver[2]}", f"branch `{br}` cocok ROM", f"defconfig `{dc}`"]
+
+    owner = (it.get("owner") or {}).get("login", "")
+    if owner in TRUSTED_OWNERS:
+        score += 40
+        reasons.append("trusted owner")
+    recency = max(0, 30 - age // 30)
+    stars_pts = min(int(it.get("stargazers_count") or 0), 20)
+    score += recency + stars_pts
+
+    if target_ver and len(target_ver) >= 3 and abs(kver[2] - target_ver[2]) <= 15:
+        score += 15
+        reasons.append("sublevel dekat stock")
+
+    tags = gh_get(f"/repos/{repo}/tags", per_page=1)
+    if isinstance(tags, list) and len(tags) > 0:
+        score += 10
+        reasons.append("ada tag rilis")
+
+    readme = gh_get(f"/repos/{repo}/readme")
+    if isinstance(readme, dict) and "content" in readme:
+        rtxt = base64.b64decode(readme["content"]).decode("utf-8", errors="ignore").lower()
+        if word_pat.search(rtxt):
+            score += 10
+            reasons.append("README sebut device")
+
+    if it.get("fork"):
+        created = it.get("created_at", "")[:10]
+        pushed = pushed_at[:10]
+        if created == pushed:
+            score -= 25
+            reasons.append("fork tanpa commit baru (-25)")
+
+    iss = gh_get("/search/issues", q=f"repo:{repo} bootloop in:title", per_page=1)
+    if isinstance(iss, dict) and int(iss.get("total_count") or 0) >= 2:
+        score -= 15
+        reasons.append(f"issue bootloop:{iss['total_count']} (-15)")
+
+    ok_fb, fail_fb = get_repo_feedback_stats(repo)
+    if ok_fb:
+        score += min(ok_fb * 15, 45)
+        reasons.append(f"Boot OK:{ok_fb}x")
+    if fail_fb:
+        score -= fail_fb * 30
+        reasons.append(f"Bootloop:{fail_fb}x (-{fail_fb*30})")
+
+    return {
+        "repo": repo,
+        "branch": br,
+        "sha": sha,
+        "defconfig": dc,
+        "image": image,
+        "kver": f"{kver[0]}.{kver[1]}.{kver[2]}",
+        "score": score,
+        "reasons": reasons,
+    }
+
+
+def search_github_candidates(codename: str, rom_type: str = "aosp", rom_info: str = "") -> list:
+    _, rom_kws = ROM_TYPE_MAP.get(rom_type, ROM_TYPE_MAP["other"])
+    target_ver = None
+    vm = re.search(r"\b(4\.14|4\.19|5\.4)\.(\d+)\b", rom_info or "")
+    if vm:
+        maj, minor = (int(x) for x in vm.group(1).split("."))
+        target_ver = (maj, minor, int(vm.group(2)))
+    ver_q = f"{target_ver[0]}.{target_ver[1]}" if target_ver else "4.19"
+    res = gh_get("/search/repositories", q=f"kernel {codename} {ver_q}", sort="stars", per_page=10)
+    items = (res or {}).get("items", [])[:10]
+    passed = []
+    for it in items:
+        v = vet_repo_candidate(codename, it, rom_kws, target_ver=target_ver)
+        if v:
+            passed.append(v)
+    passed.sort(key=lambda x: x["score"], reverse=True)
+    return passed[:3]
 

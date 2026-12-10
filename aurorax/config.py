@@ -58,6 +58,21 @@ GKI_SU_VARIANTS = [
     ("kowsu", "⚡ KowSU Built-in"),
 ]
 GKI_SU_LABELS = {"finasu": "FinaSU", "bakasu": "BakaSU", "kowsu": "KowSU"}
+TRUSTED_OWNERS = {
+    "LineageOS", "xiaomi-sdm678", "xiaomi-begonia-dev", "silont-project",
+    "FlopKernel-Series", "clarencelol", "mayuresh2543", "rsuntk", "realahnet",
+    "salvogiangri", "DaunScape", "alvandot", "dereference23", "chaldeaprjkt",
+    "A04-Trees-and-ROMs", "realme-mt6785-devs", "PixelExperience-Devices",
+    "ArrowOS-Devices", "crdroidandroid",
+}
+ROM_TYPES = [
+    ("aosp", "AOSP / LineageOS / crDroid", ("aosp", "lineage", "los", "pixel", "crdroid", "caf", "14", "15", "16", "17", "main", "master")),
+    ("miui", "MIUI / HyperOS", ("miui", "hyperos", "stock", "oss", "china", "global")),
+    ("coloros", "ColorOS / OxygenOS / RealmeUI", ("coloros", "oos", "oxygen", "realme", "rui", "stock")),
+    ("oneui", "Samsung One UI", ("oneui", "stock", "sep", "samsung", "osrc")),
+    ("other", "Lainnya / Universal", ("main", "master", "aosp", "lineage", "stock", "4.19", "4.14", "5.4")),
+]
+ROM_TYPE_MAP = {k: (lbl, kws) for k, lbl, kws in ROM_TYPES}
 GKI_FINASU_BRANCHES = [
     ("android12-5.10-lts", "Android 12 — Kernel 5.10 GKI"),
     ("android13-5.10-lts", "Android 13 — Kernel 5.10 GKI"),

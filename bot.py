@@ -2,6 +2,7 @@ import asyncio
 import glob
 import hashlib
 import io
+import json
 import os
 import py_compile
 import random
@@ -91,6 +92,8 @@ from aurorax.config import (  # noqa: E402
     DEFAULT_DAILY_LIMIT_MIN,
     GKI_SU_VARIANTS,
     GKI_SU_LABELS,
+    ROM_TYPES,
+    ROM_TYPE_MAP,
     GKI_FINASU_BRANCHES,
     ALLOWED_PARTS,
     EXTRACT_MAX_PARTS,
@@ -113,6 +116,10 @@ from aurorax.db import (  # noqa: E402
     db,
     get_catalog,
     get_device,
+    get_device_meta,
+    set_device_profile,
+    pin_device_sha,
+    record_commit_feedback,
     get_catalog_by_brand,
     get_setting,
     set_setting,
@@ -431,9 +438,14 @@ def trigger_gh_build(
     brand: str,
     codename: str = "device",
     label: str = "",
+    commit_sha: str = "",
+    device_profile: str = "",
 ) -> tuple[bool, int]:
     bkey = classify_device_brand(codename, label, repo)
     arch_chat, arch_topic = get_archive_target(bkey)
+    cat_sha, cat_prof = get_device_meta(codename)
+    ref_target = (commit_sha or cat_sha or branch).strip()
+    prof_json = (device_profile or cat_prof or "{}").strip()
     r = requests.post(
         f"https://api.github.com/repos/{GH_REPO}/actions/workflows/universal-builder.yml/dispatches",
         headers={
@@ -444,7 +456,7 @@ def trigger_gh_build(
             "ref": "main",
             "inputs": {
                 "repo": repo,
-                "branch": branch,
+                "branch": ref_target,
                 "defconfig": defconfig,
                 "image": image,
                 "mode": mode,
@@ -455,6 +467,7 @@ def trigger_gh_build(
                 "archive_chat_id": arch_chat,
                 "archive_topic_id": arch_topic,
                 "testi_chat_id": get_fsub_config()[0],
+                "device_profile": prof_json,
             },
         },
         timeout=15,
@@ -844,8 +857,12 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
     oid = f"AX{int(time.time()) % 100000}"
     has_repo = bool(st.get("repo"))
     status = "waiting_payment" if has_repo else "waiting_repo"
+    cat_sha, cat_prof = get_device_meta(st["codename"]) if has_repo else ("", "{}")
     db.execute(
-        "INSERT INTO orders_v3 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        """INSERT INTO orders_v3(
+            order_id, user_id, chat_id, codename, label, rom_info, repo, branch,
+            defconfig, image, mode, brand, amount, status, priority, commit_sha, device_profile
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             oid,
             uid,
@@ -862,6 +879,8 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
             st["amount"],
             status,
             int(st.get("priority", 0)),
+            st.get("commit_sha") or cat_sha,
+            st.get("device_profile") or cat_prof,
         ),
     )
     db.commit()
@@ -873,23 +892,39 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
         bot.send_message(
             chat_id,
             f"Request Order *#{oid}* untuk codename `{st['codename']}` sudah diteruskan ke admin.\n"
-            "Admin akan mengecek source kernel yang cocok dulu, lalu tagihan QRIS akan otomatis dikirim ke chat ini.",
+            "Admin akan mengecek source kernel yang cocok dulu, lalu tagihan akan otomatis dikirim ke chat ini.",
             parse_mode="Markdown",
         )
-        cands = search_github_candidates(st["codename"])
+        rom_type = st.get("rom_type", "other")
+        rom_lbl = ROM_TYPE_MAP.get(rom_type, ("Lainnya", ()))[0]
+        cands = search_github_candidates(st["codename"], rom_type=rom_type, rom_info=st.get("rom_info", ""))
         kb = InlineKeyboardMarkup()
         cand_lines = []
         if cands:
             pending_candidates[oid] = cands
-            for idx, (rp, br, dc, im) in enumerate(cands):
-                cand_lines.append(f"{idx+1}. `{rp}` (`{br}`) | `{dc}`")
-                kb.add(InlineKeyboardButton(f"Pilih #{idx+1}: {rp} ({br})", callback_data=f"pickcand:{oid}:{idx}"))
-        cand_text = ("\n*Saran Repo GitHub (klik untuk pilih):*\n" + "\n".join(cand_lines) + "\n") if cand_lines else "\n_(Tidak ditemukan kandidat otomatis di GitHub)_\n"
+            for idx, cinfo in enumerate(cands):
+                rp = cinfo["repo"]
+                br = cinfo["branch"]
+                sha7 = cinfo["sha"][:7]
+                dc = cinfo["defconfig"]
+                im = cinfo["image"]
+                sc = cinfo["score"]
+                rsn = ", ".join(cinfo["reasons"][:5])
+                cand_lines.append(
+                    f"{idx+1}. *[Skor {sc}]* `{rp}` (`{br}` @ `{sha7}`)\n"
+                    f"   `{dc}` | `{im}` — {rsn}"
+                )
+                kb.add(InlineKeyboardButton(f"Pilih #{idx+1} (Skor {sc}): {rp} ({br})", callback_data=f"pickcand:{oid}:{idx}"))
+        cand_text = (
+            "\n*Kandidat Lolos Penyaring Ketat (wajib cek & klik):*\n" + "\n".join(cand_lines) + "\n"
+            if cand_lines
+            else "\n_(Tidak ada kandidat yang lolos penyaring ketat GitHub)_\n"
+        )
         bot.send_message(
             ADMIN_ID,
             f"REQUEST CODENAME BARU — Order #{oid}\n"
             f"User: {uid}\n"
-            f"Codename: `{st['codename']}`\n"
+            f"Codename: `{st['codename']}` | ROM: *{rom_lbl}*\n"
             f"ROM/Kernel Info: {st.get('rom_info', '-')}\n"
             f"Mode: {st['mode']} | Brand: {st['brand']} | Harga: Rp{st['amount']:,}\n"
             f"{cand_text}\n"
@@ -2014,6 +2049,113 @@ def cb_resend(c):
     oid = c.data.split(":", 1)[1]
     bot.answer_callback_query(c.id, f"Menyiapkan file #{oid}...")
     threading.Thread(target=resend_order_file, args=(c.from_user.id, c.message.chat.id, oid), daemon=True).start()
+
+
+@bot.message_handler(commands=["setprofile"])
+def cmd_setprofile(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    parts = (msg.text or "").split(None, 2)
+    if len(parts) < 3:
+        return bot.reply_to(
+            msg,
+            "Format: `/setprofile <codename> <json>`\n"
+            "Contoh: `/setprofile miatoll {\"disable_configs\":[\"KPROBES\"],\"kcflags\":\"-Wno-error\",\"image\":\"Image.gz\"}`",
+            parse_mode="Markdown",
+        )
+    code = parts[1].strip().lower()
+    raw_json = parts[2].strip()
+    try:
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, dict):
+            raise ValueError("Profil harus berupa JSON object {}.")
+        allowed_keys = {"extra_patches", "kcflags", "disable_configs", "enable_configs", "clang_tag", "image"}
+        clean = {k: v for k, v in parsed.items() if k in allowed_keys}
+        clean_str = json.dumps(clean, separators=(",", ":"))
+    except Exception as e:
+        return bot.reply_to(msg, f"JSON profil tidak valid: `{e}`", parse_mode="Markdown")
+    if not set_device_profile(code, clean_str):
+        return bot.reply_to(msg, f"Codename `{code}` tidak ditemukan di katalog.", parse_mode="Markdown")
+    bot.reply_to(msg, f"✅ Profil device `{code}` disimpan:\n`{clean_str}`", parse_mode="Markdown")
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("bootfb:"))
+def cb_boot_feedback(c):
+    _, act, oid = c.data.split(":", 2)
+    row = db.execute(
+        "SELECT user_id, codename, repo, branch, COALESCE(commit_sha, '') FROM orders_v3 WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return bot.answer_callback_query(c.id, "Order tidak ditemukan.")
+    uid, codename, repo, branch, commit_sha = row
+    if c.from_user.id not in (uid, ADMIN_ID):
+        return bot.answer_callback_query(c.id, "Bukan pemesan order ini.", show_alert=True)
+    is_ok = act == "ok"
+    sha_ref = commit_sha or branch
+    record_commit_feedback(repo, sha_ref, codename, is_ok=is_ok)
+    if is_ok:
+        bot.answer_callback_query(c.id, "Terima kasih! Commit ditandai TERVERIFIKASI Boot OK ✅")
+        try:
+            bot.edit_message_reply_markup(c.message.chat.id, c.message.message_id, reply_markup=None)
+        except Exception:
+            pass
+        bot.send_message(
+            c.message.chat.id,
+            f"✅ Terima kasih atas laporannya! Order *#{oid}* (`{codename}`) dicatat sebagai *Boot OK & Terverifikasi*.",
+            parse_mode="Markdown",
+        )
+        bot.send_message(
+            ADMIN_ID,
+            f"✅ *[FEEDBACK BOOT OK]* Order #{oid}\n• Device: `{codename}`\n• Repo: `{repo}` (`{sha_ref[:12]}`)\n• Status: *Terverifikasi & SHA di-pin di katalog*",
+            parse_mode="Markdown",
+        )
+    else:
+        bot.answer_callback_query(c.id, "Laporan Bootloop diterima! Admin sudah diberi notifikasi.", show_alert=True)
+        try:
+            bot.edit_message_reply_markup(c.message.chat.id, c.message.message_id, reply_markup=None)
+        except Exception:
+            pass
+        bot.send_message(
+            c.message.chat.id,
+            f"⚠️ Laporan *Bootloop* untuk Order *#{oid}* (`{codename}`) sudah dicatat & diteruskan ke admin.\n"
+            "Restore backup `boot.img` original Anda, admin akan segera mengecek / memperbaiki atau memproses refund.",
+            parse_mode="Markdown",
+        )
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("🔧 Perbaiki Error & Re-Queue", callback_data=f"fixbuild:{oid}"))
+        kb.add(InlineKeyboardButton("💸 Refund Otomatis ke Wallet User", callback_data=f"refund:build:{oid}"))
+        bot.send_message(
+            ADMIN_ID,
+            f"🚨 *[FEEDBACK BOOTLOOP]* Order #{oid}\n• User: `{uid}` | Device: `{codename}`\n• Repo: `{repo}` (`{sha_ref[:12]}`)\n• Commit ini otomatis ditandai *TERLARANG (banned)* & skor repo diturunkan.",
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("reqrom:"))
+def cb_req_rom_type(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "req_rom_type":
+        return bot.answer_callback_query(c.id, "Sesi habis, silakan mulai ulang dari /start.")
+    rk = c.data.split(":", 1)[1]
+    if rk not in ROM_TYPE_MAP:
+        return
+    st["rom_type"] = rk
+    bot.answer_callback_query(c.id)
+    if st.get("prefill_rom_info"):
+        st["rom_info"] = st["prefill_rom_info"]
+        st["step"] = "pick_mode"
+        return ask_mode(c.message.chat.id, st["label"], c.message.message_id)
+    st["step"] = "req_rom"
+    bot.edit_message_text(
+        f"ROM dipilih: *{ROM_TYPE_MAP[rk][0]}*\n\n"
+        "Sekarang kirim info *versi Android & versi kernel* Anda (contoh: `MIUI 14, Android 13, 4.19.157`):",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+    )
 
 
 @bot.message_handler(commands=["cleanruns"])
@@ -3742,16 +3884,16 @@ def handle_text(msg):
             return ask_mode(msg.chat.id, label)
         st["codename"] = code
         st["label"] = f"Device ({code})"
-        if st.get("prefill_rom_info"):
-            st["rom_info"] = st["prefill_rom_info"]
-            st["step"] = "pick_mode"
-            return ask_mode(msg.chat.id, st["label"])
-        st["step"] = "req_rom"
+        st["step"] = "req_rom_type"
+        kb = InlineKeyboardMarkup()
+        for rk, rlbl, _ in ROM_TYPES:
+            kb.add(InlineKeyboardButton(rlbl, callback_data=f"reqrom:{rk}"))
         return bot.reply_to(
             msg,
             f"Codename `{code}` belum ada di katalog.\n"
-            "Kirim info *ROM, versi Android, dan versi kernel* Anda (contoh: `MIUI 14, Android 13, 4.19.157`):",
+            "Pilih *jenis ROM* yang terpasang di HP Anda (agar bot menyaring branch kernel yang cocok):",
             parse_mode="Markdown",
+            reply_markup=kb,
         )
 
     if step == "req_rom":
@@ -3906,18 +4048,34 @@ def pick_candidate_cb(c):
     cands = pending_candidates.get(oid)
     if not cands or idx >= len(cands):
         return bot.answer_callback_query(c.id, "Kandidat sudah kedaluwarsa, pakai /setrepo.")
-    repo, branch, defconfig, image = cands[idx]
+    cand = cands[idx]
+    if isinstance(cand, dict):
+        repo, branch, sha, defconfig, image = cand["repo"], cand["branch"], cand.get("sha", ""), cand["defconfig"], cand["image"]
+    else:
+        repo, branch, defconfig, image = cand
+        sha = ""
     row = db.execute("SELECT codename, label FROM orders_v3 WHERE order_id=?", (oid,)).fetchone()
     if not row:
         return bot.answer_callback_query(c.id, "Order tidak ditemukan.")
     codename, label = row
     pending_candidates.pop(oid, None)
-    db.execute("INSERT OR REPLACE INTO catalog VALUES (?,?,?,?,?,?)", (codename, label, repo, branch, defconfig, image))
-    db.execute("UPDATE orders_v3 SET repo=?, branch=?, defconfig=?, image=? WHERE order_id=?", (repo, branch, defconfig, image, oid))
+    db.execute(
+        """INSERT INTO catalog(codename, label, repo, branch, defconfig, image, commit_sha)
+           VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(codename) DO UPDATE SET
+             label=excluded.label, repo=excluded.repo, branch=excluded.branch,
+             defconfig=excluded.defconfig, image=excluded.image, commit_sha=excluded.commit_sha""",
+        (codename, label, repo, branch, defconfig, image, sha),
+    )
+    db.execute(
+        "UPDATE orders_v3 SET repo=?, branch=?, defconfig=?, image=?, commit_sha=? WHERE order_id=?",
+        (repo, branch, defconfig, image, sha, oid),
+    )
     db.commit()
     send_qris_for_order(oid)
+    sha_lbl = f" @ `{sha[:7]}`" if sha else ""
     bot.edit_message_text(
-        f"Order #{oid} (`{codename}`) diset ke:\n`{repo}` (`{branch}`) | `{defconfig}`\n\nTersimpan di katalog permanen & QRIS sudah dikirim ke user!",
+        f"Order #{oid} (`{codename}`) diset ke:\n`{repo}` (`{branch}`{sha_lbl}) | `{defconfig}` | `{image}`\n\nTersimpan di katalog permanen (pinned SHA) & tagihan sudah dikirim ke user!",
         c.message.chat.id,
         c.message.message_id,
         parse_mode="Markdown",

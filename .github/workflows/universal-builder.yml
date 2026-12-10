@@ -64,6 +64,11 @@ on:
         required: false
         default: ""
         type: string
+      device_profile:
+        description: "Optional JSON device profile (disable_configs, enable_configs, kcflags, image)"
+        required: false
+        default: "{}"
+        type: string
 
 permissions:
   contents: read
@@ -84,6 +89,7 @@ env:
   ARCH_CHAT: ${{ inputs.archive_chat_id }}
   ARCH_TOPIC: ${{ inputs.archive_topic_id }}
   TESTI_CHAT: ${{ inputs.testi_chat_id }}
+  DEVICE_PROFILE: ${{ inputs.device_profile }}
   MAKE_ARGS: >-
     ARCH=arm64 O=out CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm
     OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
@@ -330,6 +336,15 @@ jobs:
           if [ "$MODE" = "folkpatch" ]; then
             ./scripts/config --file out/.config --disable KALLSYMS_BASE_RELATIVE
           fi
+          # Apply optional per-device profile overrides (disable_configs / enable_configs) from JSON input
+          if [ -n "${DEVICE_PROFILE:-}" ] && [ "$DEVICE_PROFILE" != "{}" ]; then
+            for cfg in $(echo "$DEVICE_PROFILE" | jq -r '.disable_configs[]? // empty' 2>/dev/null); do
+              ./scripts/config --file out/.config --disable "$cfg" || true
+            done
+            for cfg in $(echo "$DEVICE_PROFILE" | jq -r '.enable_configs[]? // empty' 2>/dev/null); do
+              ./scripts/config --file out/.config --enable "$cfg" || true
+            done
+          fi
           if [ "$MODE" = "ksun" ]; then
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
             KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
@@ -400,9 +415,13 @@ jobs:
           export KBUILD_BUILD_USER="$BRAND"
           export KBUILD_BUILD_HOST="Build"
           KCF="-Wno-error -Wno-unknown-warning-option -Wno-error=int-conversion -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=incompatible-pointer-types"
-          make -j"$(nproc)" $MAKE_ARGS KCFLAGS="$KCF" "$IMAGE" 2>&1 | tee -a build.log || {
+          PROF_KCF=$(echo "${DEVICE_PROFILE:-{}}" | jq -r '.kcflags // empty' 2>/dev/null || true)
+          [ -n "$PROF_KCF" ] && KCF="$KCF $PROF_KCF"
+          PROF_IMG=$(echo "${DEVICE_PROFILE:-{}}" | jq -r '.image // empty' 2>/dev/null || true)
+          BUILD_IMG="${PROF_IMG:-$IMAGE}"
+          make -j"$(nproc)" $MAKE_ARGS KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tee -a build.log || {
             echo "=== Retry single-thread untuk error yang bersih ==="
-            make -j1 $MAKE_ARGS KCFLAGS="$KCF" "$IMAGE" 2>&1 | tail -n 80 | tee -a build.log
+            make -j1 $MAKE_ARGS KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tail -n 80 | tee -a build.log
             exit 1
           }
 
@@ -517,15 +536,16 @@ jobs:
           fi
 
           send_doc() {
-            local chat="$1" cap="$2" topic="${3:-}" i R
+            local chat="$1" cap="$2" topic="${3:-}" kb="${4:-}" i R
             for i in 1 2 3; do
+              local args=(--max-time 300 --form-string "chat_id=$chat" --form-string "caption=$cap" -F "document=@$OUTZIP")
               if [ -n "$topic" ] && [ "$topic" != "0" ]; then
-                R=$(curl -s --max-time 300 --form-string "chat_id=$chat" --form-string "message_thread_id=$topic" \
-                  --form-string "caption=$cap" -F "document=@$OUTZIP" "$API/sendDocument" || true)
-              else
-                R=$(curl -s --max-time 300 --form-string "chat_id=$chat" \
-                  --form-string "caption=$cap" -F "document=@$OUTZIP" "$API/sendDocument" || true)
+                args+=(--form-string "message_thread_id=$topic")
               fi
+              if [ -n "$kb" ]; then
+                args+=(--form-string "reply_markup=$kb")
+              fi
+              R=$(curl -s "${args[@]}" "$API/sendDocument" || true)
               if echo "$R" | jq -e '.ok == true' >/dev/null 2>&1; then return 0; fi
               echo "Kirim ke $chat gagal (percobaan $i): $(echo "$R" | head -c 200)"
               sleep 5
@@ -536,8 +556,9 @@ jobs:
           RC=0
           USER_OK=1
           if [ -n "$CHAT_ID" ]; then
-            CAP="Order #$ORDER_ID SELESAI! ($BRAND / $MODE). ⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Risiko kesalahan flash ditanggung pengguna."
-            if ! send_doc "$CHAT_ID" "$CAP"; then USER_OK=0; RC=1; fi
+            CAP="Order #$ORDER_ID SELESAI! ($BRAND / $MODE). ⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Setelah flash, klik tombol feedback di bawah!"
+            FB_KB=$(printf '{"inline_keyboard":[[{"text":"✅ Boot OK","callback_data":"bootfb:ok:%s"},{"text":"❌ Bootloop","callback_data":"bootfb:fail:%s"}]]}' "$ORDER_ID" "$ORDER_ID")
+            if ! send_doc "$CHAT_ID" "$CAP" "" "$FB_KB"; then USER_OK=0; RC=1; fi
             if [ -n "$ADMIN_CHAT_ID" ] && [ "$CHAT_ID" != "$ADMIN_CHAT_ID" ]; then
               if [ "$USER_OK" = 1 ]; then HEAD="✅ Build SUKSES & ZIP terkirim ke pemesan!"; else HEAD="⚠️ Build SUKSES tapi GAGAL kirim ke pemesan — kirim manual!"; fi
               MSG=$(printf '%s\nOrder: #%s\nRepo: %s (%s)\nMode: %s | Brand: %s\nFile: %s\nChat ID Pemesan: %s' \
