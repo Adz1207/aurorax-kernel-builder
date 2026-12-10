@@ -1,6 +1,6 @@
 import sqlite3
 import threading
-from aurorax.config import DEFAULT_CATALOG, classify_device_brand
+from aurorax.config import DEFAULT_CATALOG, classify_device_brand, infer_rom_family
 
 db_lock = threading.RLock()
 
@@ -175,6 +175,20 @@ db.execute(
         PRIMARY KEY (repo, commit_sha)
     )"""
 )
+db.execute(
+    """CREATE TABLE IF NOT EXISTS catalog_rom(
+        codename TEXT,
+        rom_family TEXT,
+        label TEXT,
+        repo TEXT,
+        branch TEXT,
+        defconfig TEXT,
+        image TEXT,
+        commit_sha TEXT DEFAULT '',
+        device_profile TEXT DEFAULT '{}',
+        PRIMARY KEY (codename, rom_family)
+    )"""
+)
 for _alter_sql in (
     "ALTER TABLE orders_v3 ADD COLUMN priority INT DEFAULT 0",
     "ALTER TABLE orders_v3 ADD COLUMN commit_sha TEXT DEFAULT ''",
@@ -197,6 +211,15 @@ for row in DEFAULT_CATALOG:
              defconfig=excluded.defconfig, image=excluded.image""",
         row,
     )
+    rf = infer_rom_family(row[1], row[2], row[3])
+    db.execute(
+        """INSERT INTO catalog_rom(codename, rom_family, label, repo, branch, defconfig, image)
+           VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(codename, rom_family) DO UPDATE SET
+             label=excluded.label, repo=excluded.repo, branch=excluded.branch,
+             defconfig=excluded.defconfig, image=excluded.image""",
+        (row[0], rf, row[1], row[2], row[3], row[4], row[5]),
+    )
 db.commit()
 
 
@@ -208,6 +231,37 @@ def get_catalog():
 
 def get_device(codename: str):
     return db.execute("SELECT codename, label, repo, branch, defconfig, image FROM catalog WHERE codename=?", (codename.lower(),)).fetchone()
+
+
+def get_device_for_rom(codename: str, rom_family: str):
+    return db.execute(
+        "SELECT codename, rom_family, label, repo, branch, defconfig, image, COALESCE(commit_sha,''), COALESCE(device_profile,'{}') "
+        "FROM catalog_rom WHERE codename=? AND rom_family=?",
+        (codename.lower(), rom_family.lower()),
+    ).fetchone()
+
+
+def get_supported_roms(codename: str) -> list:
+    return [
+        r[0]
+        for r in db.execute(
+            "SELECT rom_family FROM catalog_rom WHERE codename=? ORDER BY rom_family",
+            (codename.lower(),),
+        ).fetchall()
+    ]
+
+
+def upsert_catalog_rom(codename: str, rom_family: str, label: str, repo: str, branch: str, defconfig: str, image: str, commit_sha: str = ""):
+    db.execute(
+        """INSERT INTO catalog_rom(codename, rom_family, label, repo, branch, defconfig, image, commit_sha)
+           VALUES (?,?,?,?,?,?,?,?)
+           ON CONFLICT(codename, rom_family) DO UPDATE SET
+             label=excluded.label, repo=excluded.repo, branch=excluded.branch,
+             defconfig=excluded.defconfig, image=excluded.image,
+             commit_sha=CASE WHEN excluded.commit_sha!='' THEN excluded.commit_sha ELSE catalog_rom.commit_sha END""",
+        (codename.lower(), rom_family.lower(), label, repo, branch, defconfig, image, commit_sha),
+    )
+    db.commit()
 
 
 def get_device_meta(codename: str) -> tuple[str, str]:

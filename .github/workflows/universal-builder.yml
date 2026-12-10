@@ -109,6 +109,8 @@ jobs:
       krel: ${{ steps.pkg.outputs.krel }}
       code: ${{ steps.pkg.outputs.code }}
       today: ${{ steps.pkg.outputs.today }}
+      img_type: ${{ steps.pkg.outputs.img_type }}
+      dtb_packed: ${{ steps.pkg.outputs.dtb_packed }}
       start_ts: ${{ steps.meta.outputs.start_ts }}
       diag: ${{ steps.faildiag.outputs.diag }}
     steps:
@@ -443,6 +445,20 @@ jobs:
           mkdir -p AnyKernel3
           (cd AnyKernel3 && git init -q && git remote add origin https://github.com/osm0sis/AnyKernel3.git && git fetch --depth=1 origin 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1 && git checkout -q FETCH_HEAD)
           cp "$BOOT/$IMG" AnyKernel3/
+          # Opsional: sertakan dtb / dtbo.img jika diminta di device_profile JSON
+          INC_DTB=$(echo "${DEVICE_PROFILE:-{}}" | jq -r '.include_dtb // false' 2>/dev/null || echo false)
+          INC_DTBO=$(echo "${DEVICE_PROFILE:-{}}" | jq -r '.include_dtbo // false' 2>/dev/null || echo false)
+          DTB_PACKED="no"
+          if [ "$INC_DTB" = "true" ] && [ -f "$BOOT/dtb" ]; then
+            cp "$BOOT/dtb" AnyKernel3/dtb
+            DTB_PACKED="yes"
+          elif [ "$INC_DTB" = "true" ] && [ -f "$BOOT/dtb.img" ]; then
+            cp "$BOOT/dtb.img" AnyKernel3/dtb
+            DTB_PACKED="yes"
+          fi
+          if [ "$INC_DTBO" = "true" ] && [ -f "$BOOT/dtbo.img" ]; then
+            cp "$BOOT/dtbo.img" AnyKernel3/dtbo.img
+          fi
           cat > AnyKernel3/anykernel.sh << EOF
           ### AnyKernel3 Ramdisk Mod Script
           properties() { '
@@ -472,13 +488,22 @@ jobs:
           TODAY=$(date +%Y%m%d)
           OUTZIP="AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}.zip"
           (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
+          # === Verifikasi isi ZIP sebelum di-upload & dikirim ke pemesan ===
+          zip -T "$OUTZIP" || { echo "GAGAL: arsip ZIP rusak!" | tee -a build.log; exit 1; }
+          unzip -l "$OUTZIP" | grep -qE "[[:space:]]${IMG}$" || { echo "GAGAL: $IMG tidak ditemukan di dalam $OUTZIP!" | tee -a build.log; exit 1; }
+          unzip -l "$OUTZIP" | grep -q "[[:space:]]anykernel.sh$" || { echo "GAGAL: anykernel.sh tidak ditemukan di dalam $OUTZIP!" | tee -a build.log; exit 1; }
+          KSIZE=$(stat -c%s "$BOOT/$IMG")
+          [ "$KSIZE" -gt 3000000 ] || { echo "GAGAL: ukuran $IMG terlalu kecil ($KSIZE byte)!" | tee -a build.log; exit 1; }
           SIZE=$(stat -c%s "$OUTZIP")
-          [ "$SIZE" -gt 1000000 ] || { echo "GAGAL: ZIP terlalu kecil ($SIZE byte), kemungkinan image kosong" | tee -a build.log; exit 1; }
+          [ "$SIZE" -gt 3000000 ] || { echo "GAGAL: ZIP terlalu kecil ($SIZE byte), kemungkinan image kosong" | tee -a build.log; exit 1; }
+          echo "=== Verifikasi ZIP Lolos: $OUTZIP | IMG=$IMG ($KSIZE B) | DTB_PACKED=$DTB_PACKED ==="
           {
             echo "outzip=$OUTZIP"
             echo "krel=$KREL"
             echo "code=$CODE"
             echo "today=$TODAY"
+            echo "img_type=$IMG"
+            echo "dtb_packed=$DTB_PACKED"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload Artifact
@@ -525,6 +550,8 @@ jobs:
           KREL: ${{ needs.build.outputs.krel }}
           CODE: ${{ needs.build.outputs.code }}
           TODAY: ${{ needs.build.outputs.today }}
+          IMG_TYPE: ${{ needs.build.outputs.img_type }}
+          DTB_PACKED: ${{ needs.build.outputs.dtb_packed }}
           START_TS: ${{ needs.build.outputs.start_ts }}
         run: |
           [ -n "$TG_TOKEN" ] || { echo "TELEGRAM_BOT_TOKEN kosong, skip kirim"; exit 0; }
@@ -556,7 +583,12 @@ jobs:
           RC=0
           USER_OK=1
           if [ -n "$CHAT_ID" ]; then
-            CAP="Order #$ORDER_ID SELESAI! ($BRAND / $MODE). ⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Setelah flash, klik tombol feedback di bawah!"
+            DTB_NOTE=""
+            if [ "${IMG_TYPE:-Image.gz}" != "Image.gz-dtb" ] && [ "${DTB_PACKED:-no}" != "yes" ]; then
+              DTB_NOTE=" | Catatan: Output ${IMG_TYPE:-Image.gz} memakai DTB bawaan boot.img ROM Anda (pastikan keluarga ROM cocok)."
+            fi
+            CAP=$(printf 'Order #%s SELESAI! (%s / %s)%s\n\n🛡️ Pengaman Flashing (A-only / Umum):\n1. WAJIB backup boot.img stock/ROM dulu (simpan boot_backup.img).\n2. Uji sementara aman tanpa risiko bootloop permanen: fastboot boot <boot_baru>.img\n3. Jika bootloop setelah flash, pulihkan lewat: fastboot flash boot boot_backup.img\n\nSetelah dicoba, klik tombol feedback di bawah!' \
+              "$ORDER_ID" "$BRAND" "$MODE" "$DTB_NOTE")
             FB_KB=$(printf '{"inline_keyboard":[[{"text":"✅ Boot OK","callback_data":"bootfb:ok:%s"},{"text":"❌ Bootloop","callback_data":"bootfb:fail:%s"}]]}' "$ORDER_ID" "$ORDER_ID")
             if ! send_doc "$CHAT_ID" "$CAP" "" "$FB_KB"; then USER_OK=0; RC=1; fi
             if [ -n "$ADMIN_CHAT_ID" ] && [ "$CHAT_ID" != "$ADMIN_CHAT_ID" ]; then

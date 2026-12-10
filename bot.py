@@ -116,6 +116,9 @@ from aurorax.db import (  # noqa: E402
     db,
     get_catalog,
     get_device,
+    get_device_for_rom,
+    get_supported_roms,
+    upsert_catalog_rom,
     get_device_meta,
     set_device_profile,
     pin_device_sha,
@@ -2069,7 +2072,7 @@ def cmd_setprofile(msg):
         parsed = json.loads(raw_json)
         if not isinstance(parsed, dict):
             raise ValueError("Profil harus berupa JSON object {}.")
-        allowed_keys = {"extra_patches", "kcflags", "disable_configs", "enable_configs", "clang_tag", "image"}
+        allowed_keys = {"extra_patches", "kcflags", "disable_configs", "enable_configs", "clang_tag", "image", "include_dtb", "include_dtbo"}
         clean = {k: v for k, v in parsed.items() if k in allowed_keys}
         clean_str = json.dumps(clean, separators=(",", ":"))
     except Exception as e:
@@ -3533,17 +3536,91 @@ def pick_device(c):
     row = get_device(dev)
     if not row:
         return
-    codename, label, repo, branch, defconfig, image = row
+    codename, label, *_ = row
+    supported = set(get_supported_roms(codename))
+    kb = InlineKeyboardMarkup()
+    for rk, rlbl, _ in ROM_TYPES:
+        if rk == "other":
+            continue
+        badge = "✅" if rk in supported else "⛔ Belum didukung"
+        kb.add(InlineKeyboardButton(f"{rlbl} — {badge}", callback_data=f"devrom:{codename}:{rk}"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+    user_state[uid] = {"step": "pick_rom_family", "codename": codename, "label": label}
+    bot.edit_message_text(
+        f"📱 *Device:* `{label}`\n\n"
+        "Pilih *keluarga ROM* yang saat ini terpasang di HP Anda:\n"
+        "_Kernel selalu disesuaikan per keluarga ROM agar DTB & driver cocok dan tidak bootloop._",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("devrom:"))
+def cb_pick_device_rom(c):
+    uid = c.from_user.id
+    _, codename, rk = c.data.split(":", 2)
+    if rk not in ROM_TYPE_MAP:
+        return
+    rom_lbl = ROM_TYPE_MAP[rk][0]
+    row = get_device_for_rom(codename, rk)
+    if not row:
+        # JANGAN arahkan ke kernel keluarga ROM lain!
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton(f"➕ Request Kernel {rom_lbl} untuk {codename}", callback_data=f"reqdevrom:{codename}:{rk}"))
+        kb.add(InlineKeyboardButton("⬅️ Pilih ROM Lain", callback_data=f"dev:{codename}"))
+        kb.add(InlineKeyboardButton("🏠 Menu Utama", callback_data="back:menu"))
+        bot.answer_callback_query(c.id, f"Keluarga ROM {rom_lbl} belum didukung untuk {codename}.", show_alert=True)
+        return bot.edit_message_text(
+            f"⛔ *Belum Didukung — `{codename}` ({rom_lbl})*\n\n"
+            f"Saat ini belum ada kernel terverifikasi untuk `{codename}` pada keluarga ROM *{rom_lbl}*.\n"
+            "Demi keamanan (mencegah bootloop / DTB tidak cocok), bot *tidak* mengarahkan ke kernel milik keluarga ROM lain.\n\n"
+            "Anda dapat mengajukan request khusus agar admin mencarikan & memverifikasi kernel yang tepat:",
+            c.message.chat.id,
+            c.message.message_id,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+    c_code, c_rf, label, repo, branch, defconfig, image, c_sha, c_prof = row
     user_state[uid] = {
         "step": "pick_mode",
-        "codename": codename,
+        "codename": c_code,
+        "rom_type": c_rf,
+        "rom_info": rom_lbl,
         "label": label,
         "repo": repo,
         "branch": branch,
         "defconfig": defconfig,
         "image": image,
+        "commit_sha": c_sha,
+        "device_profile": c_prof,
     }
-    ask_mode(c.message.chat.id, label, c.message.message_id)
+    bot.answer_callback_query(c.id)
+    ask_mode(c.message.chat.id, f"{label} [{rom_lbl}]", c.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("reqdevrom:"))
+def cb_req_device_rom(c):
+    uid = c.from_user.id
+    _, codename, rk = c.data.split(":", 2)
+    if rk not in ROM_TYPE_MAP:
+        return
+    rom_lbl = ROM_TYPE_MAP[rk][0]
+    user_state[uid] = {
+        "step": "req_rom",
+        "codename": codename,
+        "label": f"Device ({codename})",
+        "rom_type": rk,
+    }
+    bot.answer_callback_query(c.id)
+    bot.edit_message_text(
+        f"➕ *Request Kernel Khusus `{codename}` ({rom_lbl})*\n\n"
+        "Kirim info *versi Android & versi kernel* Anda (contoh: `MIUI 14, Android 13, 4.14.190` atau hasil `/cekboot`):",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+    )
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("pickmode:"))
