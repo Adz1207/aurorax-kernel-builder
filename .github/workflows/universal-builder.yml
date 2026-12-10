@@ -239,7 +239,8 @@ jobs:
             done
             # If kernel already has legacy manual hooks (fs/exec.c) but lacks KSUN v3.4+ ksu_handle_sys_reboot in kernel/reboot.c, inject it cleanly
             if [ -f fs/exec.c ] && [ -f kernel/reboot.c ] && grep -q "ksu_handle_execveat" fs/exec.c && ! grep -q "ksu_handle_sys_reboot" kernel/reboot.c; then
-              python3 - << 'EOF'
+              KMAJ="${KMAJ:-4}" KMIN="${KMIN:-19}" python3 - << 'EOF'
+          import os, sys
           p = "kernel/reboot.c"
           s = open(p).read()
           decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
@@ -251,6 +252,14 @@ jobs:
               s = s.replace(anchor_body, hook + "\t" + anchor_body, 1)
               open(p, "w").write(s)
               print("Injected ksu_handle_sys_reboot manual hook into kernel/reboot.c")
+          else:
+              missing = [a for a in (anchor_fn, anchor_body) if a not in s]
+              kmaj = int(os.environ.get("KMAJ") or 4)
+              kmin = int(os.environ.get("KMIN") or 19)
+              msg = f"anchor injeksi ksu_handle_sys_reboot tidak ditemukan di kernel/reboot.c (hilang: {', '.join(missing)})"
+              if kmaj == 4 and kmin < 17:
+                  sys.exit(f"GAGAL: {msg}")
+              print(f"::warning::{msg}", flush=True)
           EOF
             fi
             if grep -q "copy_to_kernel_nofault(" mm/maccess.c && ! grep -q "probe_kernel_write(" mm/maccess.c; then
@@ -339,11 +348,13 @@ jobs:
             ./scripts/config --file out/.config --disable KALLSYMS_BASE_RELATIVE
           fi
           # Apply optional per-device profile overrides (disable_configs / enable_configs) from JSON input
-          if [ -n "${DEVICE_PROFILE:-}" ] && [ "$DEVICE_PROFILE" != "{}" ]; then
-            for cfg in $(echo "$DEVICE_PROFILE" | jq -r '.disable_configs[]? // empty' 2>/dev/null); do
+          P="${DEVICE_PROFILE:-}"
+          [ -n "$P" ] || P='{}'
+          if [ "$P" != "{}" ]; then
+            for cfg in $(printf '%s\n' "$P" | jq -r '.disable_configs[]? // empty' 2>/dev/null); do
               ./scripts/config --file out/.config --disable "$cfg" || true
             done
-            for cfg in $(echo "$DEVICE_PROFILE" | jq -r '.enable_configs[]? // empty' 2>/dev/null); do
+            for cfg in $(printf '%s\n' "$P" | jq -r '.enable_configs[]? // empty' 2>/dev/null); do
               ./scripts/config --file out/.config --enable "$cfg" || true
             done
           fi
@@ -416,10 +427,12 @@ jobs:
           set -o pipefail
           export KBUILD_BUILD_USER="$BRAND"
           export KBUILD_BUILD_HOST="Build"
+          P="${DEVICE_PROFILE:-}"
+          [ -n "$P" ] || P='{}'
           KCF="-Wno-error -Wno-unknown-warning-option -Wno-error=int-conversion -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=incompatible-pointer-types"
-          PROF_KCF=$(echo "${DEVICE_PROFILE:-{}}" | jq -r '.kcflags // empty' 2>/dev/null || true)
+          PROF_KCF=$(printf '%s\n' "$P" | jq -r '.kcflags // empty' 2>/dev/null || true)
           [ -n "$PROF_KCF" ] && KCF="$KCF $PROF_KCF"
-          PROF_IMG=$(echo "${DEVICE_PROFILE:-{}}" | jq -r '.image // empty' 2>/dev/null || true)
+          PROF_IMG=$(printf '%s\n' "$P" | jq -r '.image // empty' 2>/dev/null || true)
           BUILD_IMG="${PROF_IMG:-$IMAGE}"
           make -j"$(nproc)" $MAKE_ARGS KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tee -a build.log || {
             echo "=== Retry single-thread untuk error yang bersih ==="
@@ -430,12 +443,15 @@ jobs:
       - name: Package AnyKernel3
         id: pkg
         run: |
+          P="${DEVICE_PROFILE:-}"
+          [ -n "$P" ] || P='{}'
+          PROF_IMG=$(printf '%s\n' "$P" | jq -r '.image // empty' 2>/dev/null || true)
           BOOT=out/arch/arm64/boot
-          IMG="$IMAGE"
+          IMG="${PROF_IMG:-$IMAGE}"
           if [ ! -f "$BOOT/$IMG" ]; then
             for c in Image.gz-dtb Image.gz Image; do
               if [ -f "$BOOT/$c" ]; then
-                echo "::warning::$IMAGE tidak ada, fallback ke $c"
+                echo "::warning::$IMG tidak ada, fallback ke $c"
                 IMG="$c"
                 break
               fi
@@ -446,8 +462,8 @@ jobs:
           (cd AnyKernel3 && git init -q && git remote add origin https://github.com/osm0sis/AnyKernel3.git && git fetch --depth=1 origin 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1 && git checkout -q FETCH_HEAD)
           cp "$BOOT/$IMG" AnyKernel3/
           # Opsional: sertakan dtb / dtbo.img jika diminta di device_profile JSON
-          INC_DTB=$(echo "${DEVICE_PROFILE:-{}}" | jq -r '.include_dtb // false' 2>/dev/null || echo false)
-          INC_DTBO=$(echo "${DEVICE_PROFILE:-{}}" | jq -r '.include_dtbo // false' 2>/dev/null || echo false)
+          INC_DTB=$(printf '%s\n' "$P" | jq -r 'if .include_dtb == true then "true" else "false" end' 2>/dev/null || echo false)
+          INC_DTBO=$(printf '%s\n' "$P" | jq -r 'if .include_dtbo == true then "true" else "false" end' 2>/dev/null || echo false)
           DTB_PACKED="no"
           if [ "$INC_DTB" = "true" ] && [ -f "$BOOT/dtb" ]; then
             cp "$BOOT/dtb" AnyKernel3/dtb
@@ -459,32 +475,55 @@ jobs:
           if [ "$INC_DTBO" = "true" ] && [ -f "$BOOT/dtbo.img" ]; then
             cp "$BOOT/dtbo.img" AnyKernel3/dtbo.img
           fi
-          cat > AnyKernel3/anykernel.sh << EOF
-          ### AnyKernel3 Ramdisk Mod Script
-          properties() { '
-          kernel.string=$BRAND ($MODE)
-          do.devicecheck=0
-          do.modules=0
-          do.systemless=0
-          do.cleanup=1
-          do.cleanuponabort=0
-          supported.versions=
-          supported.patchlevels=
-          '; }
-
-          BLOCK=boot;
-          IS_SLOT_DEVICE=auto;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=auto;
-
-          . tools/ak3-core.sh;
-
-          split_boot;
-          flash_boot;
-          EOF
-          KREL=$(grep -oE '^[0-9]+\.[0-9]+' out/include/config/kernel.release 2>/dev/null || echo "4.19")
           CODE="$CODENAME"
           [ -z "$CODE" ] && CODE="device"
+          DO_DEVCHECK=0
+          DEV_NAMES_BLOCK=""
+          if [ "$CODE" != "device" ]; then
+            DO_DEVCHECK=1
+            DEV_NAMES_LIST=("$CODE")
+            while IFS= read -r dn; do
+              [ -n "$dn" ] || continue
+              case "$dn" in
+                *[!A-Za-z0-9._-]*) continue;;
+              esac
+              DUP=0
+              for ex in "${DEV_NAMES_LIST[@]}"; do
+                [ "$ex" = "$dn" ] && DUP=1 && break
+              done
+              [ "$DUP" = 0 ] && [ "${#DEV_NAMES_LIST[@]}" -lt 5 ] && DEV_NAMES_LIST+=("$dn")
+            done < <(printf '%s\n' "$P" | jq -r '.device_names[]? // empty' 2>/dev/null || true)
+            IDX=1
+            for dn in "${DEV_NAMES_LIST[@]}"; do
+              DEV_NAMES_BLOCK="${DEV_NAMES_BLOCK}device.name${IDX}=${dn}"$'\n'
+              IDX=$((IDX + 1))
+            done
+          fi
+          {
+            echo "### AnyKernel3 Ramdisk Mod Script"
+            echo "properties() { '"
+            echo "kernel.string=$BRAND ($MODE)"
+            echo "do.devicecheck=$DO_DEVCHECK"
+            [ -n "$DEV_NAMES_BLOCK" ] && printf '%s' "$DEV_NAMES_BLOCK"
+            echo "do.modules=0"
+            echo "do.systemless=0"
+            echo "do.cleanup=1"
+            echo "do.cleanuponabort=0"
+            echo "supported.versions="
+            echo "supported.patchlevels="
+            echo "'; }"
+            echo ""
+            echo "BLOCK=boot;"
+            echo "IS_SLOT_DEVICE=auto;"
+            echo "RAMDISK_COMPRESSION=auto;"
+            echo "PATCH_VBMETA_FLAG=auto;"
+            echo ""
+            echo ". tools/ak3-core.sh;"
+            echo ""
+            echo "split_boot;"
+            echo "flash_boot;"
+          } > AnyKernel3/anykernel.sh
+          KREL=$(grep -oE '^[0-9]+\.[0-9]+' out/include/config/kernel.release 2>/dev/null || echo "4.19")
           TODAY=$(date +%Y%m%d)
           OUTZIP="AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}.zip"
           (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')

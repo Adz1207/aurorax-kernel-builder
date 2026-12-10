@@ -66,22 +66,204 @@ TRUSTED_OWNERS = {
     "ArrowOS-Devices", "crdroidandroid",
 }
 ROM_TYPES = [
-    ("aosp", "AOSP / LineageOS / crDroid", ("aosp", "lineage", "los", "pixel", "crdroid", "caf", "14", "15", "16", "17", "main", "master")),
-    ("miui", "MIUI / HyperOS", ("miui", "hyperos", "stock", "oss", "china", "global")),
-    ("coloros", "ColorOS / OxygenOS / RealmeUI", ("coloros", "oos", "oxygen", "realme", "rui", "stock")),
-    ("oneui", "Samsung One UI", ("oneui", "stock", "sep", "samsung", "osrc")),
-    ("other", "Lainnya / Universal", ("main", "master", "aosp", "lineage", "stock", "4.19", "4.14", "5.4")),
+    ("aosp", "AOSP / LineageOS / crDroid", ("aosp", "lineage", "los", "pixel", "crdroid", "caf", "main", "master")),
+    ("miui", "MIUI / HyperOS", ("miui", "hyperos", "oss", "china", "global")),
+    ("coloros", "ColorOS / OxygenOS / RealmeUI", ("coloros", "oos", "oxygen", "oxygenos", "realme", "realmeui", "rui")),
+    ("oneui", "Samsung One UI", ("oneui", "sep", "samsung", "osrc")),
+    ("other", "Lainnya / Universal", ("main", "master", "aosp", "lineage", "4.19", "4.14", "5.4")),
 ]
 ROM_TYPE_MAP = {k: (lbl, kws) for k, lbl, kws in ROM_TYPES}
+ROM_EXCLUSIVE_TOKENS = {
+    "aosp": {"aosp", "lineage", "los", "pixel", "crdroid", "caf"},
+    "miui": {"miui", "hyperos"},
+    "coloros": {"coloros", "oos", "oxygen", "oxygenos", "realmeui", "rui"},
+    "oneui": {"oneui", "sep", "osrc"},
+}
+ROM_GENERIC_TOKENS = {"main", "master", "oss", "china", "global", "stock", "4.19", "4.14", "5.4"}
+AOSP_STANDALONE_VERSIONS = {"14", "15", "16", "17"}
+KERNEL_VERSIONS = [
+    ("4.14", "Kernel 4.14"),
+    ("4.19", "Kernel 4.19"),
+    ("5.4", "Kernel 5.4"),
+    ("auto", "Tidak tahu / Auto"),
+]
+KERNEL_VERSION_MAP = dict(KERNEL_VERSIONS)
+
+# Alias pencarian kernel berbasis platform / unified tree (urut dari paling spesifik)
+DEVICE_ALIASES = {
+    "joyeuse": ("miatoll", "sm6250", "atoll"),
+    "curtana": ("miatoll", "sm6250", "atoll"),
+    "excalibur": ("miatoll", "sm6250", "atoll"),
+    "gram": ("miatoll", "sm6250", "atoll"),
+    "miatoll": ("sm6250", "atoll", "joyeuse", "curtana"),
+    "sweet": ("sweetin", "sm6150"),
+    "sweetin": ("sweet", "sm6150"),
+    "alioth": ("aliothin", "sm8250"),
+    "munch": ("sm8250",),
+    "apollo": ("sm8250",),
+    "lmi": ("sm8250",),
+    "chime": ("citrus", "lime", "juice", "sm6115", "bengal"),
+    "citrus": ("chime", "juice", "sm6115", "bengal"),
+    "lime": ("chime", "juice", "sm6115", "bengal"),
+    "spes": ("spesn", "sm6225", "bengal"),
+    "spesn": ("spes", "sm6225", "bengal"),
+    "fog": ("rain", "wind", "sm6225", "bengal"),
+    "ginkgo": ("willow", "trinket"),
+    "willow": ("ginkgo", "trinket"),
+    "lavender": ("sdm660", "southwest"),
+    "veux": ("peux", "sm6375"),
+    "peux": ("veux", "sm6375"),
+    "moonstone": ("stone", "sunstone", "gemstone", "sm6375"),
+    "sunstone": ("stone", "moonstone", "gemstone", "sm6375"),
+    "stone": ("moonstone", "sunstone", "gemstone", "sm6375"),
+    "mojito": ("sunny", "sdm678"),
+    "sunny": ("mojito", "sdm678"),
+    "surya": ("karna", "sm7150"),
+    "karna": ("surya", "sm7150"),
+    "vayu": ("bhima", "sm8150"),
+    "bhima": ("vayu", "sm8150"),
+    "begonia": ("mt6785",),
+    "rosemary": ("secret", "maltose", "mt6785"),
+    "a51": ("exynos9611",),
+    "m21": ("a51", "exynos9611"),
+    "m31": ("a51", "exynos9611"),
+    "m31s": ("a51", "exynos9611"),
+    "a52q": ("sm7125",),
+    "a72q": ("sm7125",),
+    "a52sxq": ("sm7325",),
+    "m52xq": ("sm7325",),
+    "a73xq": ("sm7325",),
+    "a12s": ("exynos850", "a12snsxx"),
+    "m12": ("a12s", "exynos850", "m12nsxx"),
+    "a13": ("exynos850", "a13nsxx"),
+    "beyond0lte": ("exynos9820",),
+    "beyond1lte": ("exynos9820",),
+    "beyond2lte": ("exynos9820",),
+    "d1": ("exynos9820",),
+    "d2s": ("exynos9820",),
+    "x00td": ("sdm660",),
+    "rmx2001": ("mt6785", "rm6785"),
+}
+
+# Alias ro.product.device yang aman untuk AnyKernel3 do.devicecheck=1 (hanya codename device, bukan nama SoC)
+DEVICE_CHECK_ALIASES = {
+    "joyeuse": ("miatoll", "curtana", "excalibur", "gram"),
+    "curtana": ("miatoll", "joyeuse", "excalibur", "gram"),
+    "excalibur": ("miatoll", "joyeuse", "curtana", "gram"),
+    "gram": ("miatoll", "joyeuse", "curtana", "excalibur"),
+    "miatoll": ("joyeuse", "curtana", "excalibur", "gram"),
+    "sweet": ("sweetin",),
+    "sweetin": ("sweet",),
+    "alioth": ("aliothin",),
+    "chime": ("citrus", "lime", "juice"),
+    "citrus": ("chime", "lime", "juice"),
+    "lime": ("chime", "citrus", "juice"),
+    "spes": ("spesn",),
+    "spesn": ("spes",),
+    "fog": ("rain", "wind"),
+    "ginkgo": ("willow",),
+    "willow": ("ginkgo",),
+    "veux": ("peux",),
+    "peux": ("veux",),
+    "moonstone": ("sunstone", "gemstone", "stone"),
+    "sunstone": ("moonstone", "gemstone", "stone"),
+    "stone": ("moonstone", "sunstone", "gemstone"),
+    "mojito": ("sunny",),
+    "sunny": ("mojito",),
+    "surya": ("karna",),
+    "karna": ("surya",),
+    "vayu": ("bhima",),
+    "bhima": ("vayu",),
+    "rosemary": ("secret", "maltose"),
+}
+
+
+def get_codename_aliases(codename: str) -> list:
+    code = (codename or "").strip().lower()
+    if not code:
+        return []
+    out = [code]
+    for a in DEVICE_ALIASES.get(code, ()):
+        al = a.lower()
+        if al not in out:
+            out.append(al)
+    return out
+
+
+def get_device_check_names(codename: str) -> list:
+    code = (codename or "").strip().lower()
+    if not code or code == "device":
+        return []
+    out = [code]
+    for a in DEVICE_CHECK_ALIASES.get(code, ()):
+        al = a.lower()
+        if al not in out:
+            out.append(al)
+    return out[:5]
+
+
+def tokenize_branch(branch: str) -> list:
+    """Pecah nama branch menjadi token utuh (pertahankan versi bertitik seperti 4.14 / 4.19 / 5.4)."""
+    return re.findall(r"\d+\.\d+|[a-z0-9]+", (branch or "").lower())
+
+
+def branch_matches_rom(branch: str, rom_type: str, repo: str = "") -> int:
+    """Cocokkan branch dengan keluarga ROM memakai token utuh. Return 0 jika tidak cocok, >0 untuk prioritas."""
+    rf = (rom_type or "other").strip().lower()
+    if rf not in ROM_TYPE_MAP:
+        rf = "other"
+    b_low = (branch or "").strip().lower()
+    tokens = set(tokenize_branch(b_low))
+    if not tokens:
+        return 0
+
+    if rf != "other":
+        for other_rf, ex_toks in ROM_EXCLUSIVE_TOKENS.items():
+            if other_rf != rf and (tokens & ex_toks):
+                return 0
+
+    _, kws = ROM_TYPE_MAP[rf]
+    kw_set = set(kws)
+    matched = tokens & kw_set
+
+    # Izinkan token 'stock' hanya untuk One UI pada repo Samsung (menghindari tumpang tindih lintas OEM)
+    if rf == "oneui" and "stock" in tokens and "samsung" in (repo or "").lower():
+        matched = matched | {"stock"}
+
+    if rf == "aosp":
+        if b_low in AOSP_STANDALONE_VERSIONS or ("android" in tokens and bool(tokens & AOSP_STANDALONE_VERSIONS)):
+            if not matched:
+                return 20
+
+    if not matched:
+        return 0
+
+    specific = matched - ROM_GENERIC_TOKENS
+    if specific:
+        return 30
+    return 10
+
+
+def infer_rom_family_from_text(text: str) -> str:
+    s = (text or "").lower()
+    toks = set(tokenize_branch(s))
+    if "one ui" in s or "[oneui]" in s or (toks & {"oneui", "sep", "osrc"}):
+        return "oneui"
+    if toks & {"miui", "hyperos"}:
+        return "miui"
+    if toks & {"coloros", "oxygen", "oxygenos", "oos", "realmeui", "rui"}:
+        return "coloros"
+    return "aosp"
 
 
 def infer_rom_family(label: str, repo: str, branch: str) -> str:
     s = f"{label} {repo} {branch}".lower()
-    if "[oneui]" in s or "oneui" in s or "stock/" in s or "sep-17" in s:
+    toks = set(tokenize_branch(s))
+    if "[oneui]" in s or "one ui" in s or "stock/" in s or "sep-17" in s or (toks & {"oneui", "sep", "osrc"}):
         return "oneui"
-    if "miui" in s or "hyperos" in s:
+    if toks & {"miui", "hyperos"}:
         return "miui"
-    if "coloros" in s or "oxygen" in s or "realmeui" in s:
+    if toks & {"coloros", "oxygen", "oxygenos", "oos", "realmeui", "rui"}:
         return "coloros"
     return "aosp"
 GKI_FINASU_BRANCHES = [

@@ -6,7 +6,7 @@ import socket
 import struct
 import urllib.parse
 import requests
-from aurorax.config import ALLOWED_PARTS, GH_TOKEN, ROM_TYPE_MAP, SAFE_REPO, SAFE_TOKEN, TRUSTED_OWNERS
+from aurorax.config import ALLOWED_PARTS, GH_TOKEN, SAFE_REPO, SAFE_TOKEN, TRUSTED_OWNERS, branch_matches_rom, get_codename_aliases
 from aurorax.db import get_repo_feedback_stats, is_commit_banned
 
 def _is_global_ip(addr: str) -> bool:
@@ -281,9 +281,35 @@ def kernel_version(repo: str, ref: str):
     return tuple(int(x.group(1)) for x in m) if all(m) else None
 
 
-def detect_defconfig_exact(repo: str, ref: str, codename: str):
-    """Cari defconfig yang cocok tepat dengan codename sebagai kata utuh (tanpa fallback tebakan)."""
-    word_pat = re.compile(rf"(^|[-_]){re.escape(codename.lower())}([-_]|$)")
+def _whole_token_pat(term: str):
+    return re.compile(rf"(^|[^a-z0-9]){re.escape(term.lower())}([^a-z0-9]|$)")
+
+
+def _parse_kernel_ver(kernel_ver: str = "", rom_info: str = ""):
+    """Ekstrak versi kernel (major, minor, sublevel_or_None) dari input eksplisit atau teks rom_info."""
+    for src in (kernel_ver or "", rom_info or ""):
+        s = src.strip().lower()
+        if not s or s == "auto":
+            continue
+        m = re.search(r"\b(4\.14|4\.19|5\.4)(?:\.(\d+))?\b", s)
+        if m:
+            maj, minor = (int(x) for x in m.group(1).split("."))
+            sub = int(m.group(2)) if m.group(2) is not None else None
+            return (maj, minor, sub)
+    return None
+
+
+def _branch_rank_key(branch: str, rom_score: int, default_branch: str) -> tuple:
+    is_def = 1 if (default_branch and branch == default_branch) else 0
+    nums = tuple(int(n) for n in re.findall(r"\d+", branch)[:3])
+    return (rom_score, is_def, nums, branch.lower())
+
+
+def detect_defconfig_exact(repo: str, ref: str, codename: str, aliases=None):
+    """Cari defconfig yang cocok tepat dengan codename atau alias platformnya sebagai token utuh."""
+    terms = aliases if aliases else get_codename_aliases(codename)
+    term_pats = [(t, _whole_token_pat(t)) for t in terms]
+    dir_entries = []
     for sub, prefix in (
         ("arch/arm64/configs/vendor/xiaomi", "vendor/xiaomi/"),
         ("arch/arm64/configs/vendor", "vendor/"),
@@ -293,13 +319,19 @@ def detect_defconfig_exact(repo: str, ref: str, codename: str):
         if not isinstance(items, list):
             continue
         names = [it["name"] for it in items if isinstance(it, dict) and it.get("type") == "file" and it["name"].endswith("_defconfig")]
-        for exact in (f"{codename}-perf_defconfig", f"{codename}_defconfig"):
-            if exact in names:
-                return prefix + exact
-        for n in names:
-            stem = n[: -len("_defconfig")].lower()
-            if word_pat.search(stem):
-                return prefix + n
+        if names:
+            dir_entries.append((prefix, names))
+    # Prioritaskan urutan term (codename asli dulu, baru alias platform seperti miatoll)
+    for t, pat in term_pats:
+        for prefix, names in dir_entries:
+            for exact in (f"{t}-perf_defconfig", f"{t}_defconfig"):
+                if exact in names:
+                    return prefix + exact
+        for prefix, names in dir_entries:
+            for n in names:
+                stem = n[: -len("_defconfig")].lower()
+                if pat.search(stem):
+                    return prefix + n
     return None
 
 
@@ -316,7 +348,7 @@ def detect_defconfig(repo: str, branch: str, codename: str) -> str:
     return detect_defconfig_exact(repo, branch, codename) or ""
 
 
-def vet_repo_candidate(codename: str, it: dict, rom_keywords: tuple, target_ver=None):
+def vet_repo_candidate(codename: str, it: dict, rom_type: str, target_ver=None, aliases=None):
     if it.get("archived") or it.get("disabled"):
         return None
     pushed_at = it.get("pushed_at") or ""
@@ -331,40 +363,57 @@ def vet_repo_candidate(codename: str, it: dict, rom_keywords: tuple, target_ver=
     repo = it.get("full_name", "")
     if not SAFE_REPO.match(repo):
         return None
+    terms = aliases if aliases else get_codename_aliases(codename)
+    term_pats = [_whole_token_pat(t) for t in terms]
     repo_name = repo.split("/", 1)[1].lower()
-    word_pat = re.compile(rf"(^|[-_]){re.escape(codename.lower())}([-_]|$)")
-    repo_matches_word = bool(word_pat.search(repo_name))
+    repo_matches_term = any(p.search(repo_name) for p in term_pats)
 
     br_data = gh_get(f"/repos/{repo}/branches", per_page=100)
     if not isinstance(br_data, list):
         return None
     branches = [b["name"] for b in br_data if isinstance(b, dict) and b.get("name") and SAFE_TOKEN.match(b["name"])]
-    cand_branches = [b for b in branches if any(k in b.lower() for k in rom_keywords)]
-    if not cand_branches:
+    default_branch = it.get("default_branch") or ""
+    scored_branches = []
+    for b in branches:
+        sc_b = branch_matches_rom(b, rom_type, repo=repo)
+        if sc_b > 0:
+            scored_branches.append((b, sc_b))
+    if not scored_branches:
         return None
-    br = cand_branches[0]
+    br, _ = max(scored_branches, key=lambda x: _branch_rank_key(x[0], x[1], default_branch))
 
     kver = kernel_version(repo, br)
     if not kver:
         return None
-    allowed_maj_min = {target_ver[:2]} if (target_ver and target_ver[:2] in {(4, 14), (4, 19), (5, 4)}) else {(4, 19)}
+    if target_ver and target_ver[:2] in {(4, 14), (4, 19), (5, 4)}:
+        allowed_maj_min = {target_ver[:2]}
+    else:
+        allowed_maj_min = {(4, 14), (4, 19), (5, 4)}
     if kver[:2] not in allowed_maj_min:
         return None
 
-    dc = detect_defconfig_exact(repo, br, codename)
+    dc = detect_defconfig_exact(repo, br, codename, aliases=terms)
     if not dc or not SAFE_TOKEN.match(dc):
         return None
-    if not repo_matches_word and not word_pat.search(dc.lower()):
+    dc_matches_term = any(p.search(dc.lower()) for p in term_pats)
+    if not repo_matches_term and not dc_matches_term:
         return None
 
     c_obj = gh_get(f"/repos/{repo}/commits/{br}")
     sha = (c_obj or {}).get("sha", "")
-    if not sha or len(sha) < 7 or is_commit_banned(repo, sha):
+    if not sha or len(sha) < 7 or is_commit_banned(repo, sha, codename=codename, rom_family=rom_type):
         return None
 
     image = derive_image_from_defconfig(repo, br, dc)
     score = 0
     reasons = [f"kver {kver[0]}.{kver[1]}.{kver[2]}", f"branch `{br}` cocok ROM", f"defconfig `{dc}`"]
+
+    exact_pat = _whole_token_pat(codename)
+    if exact_pat.search(repo_name) or exact_pat.search(dc.lower()):
+        score += 10
+        reasons.append("cocok codename langsung")
+    elif len(terms) > 1:
+        reasons.append("cocok via alias platform")
 
     owner = (it.get("owner") or {}).get("login", "")
     if owner in TRUSTED_OWNERS:
@@ -374,7 +423,7 @@ def vet_repo_candidate(codename: str, it: dict, rom_keywords: tuple, target_ver=
     stars_pts = min(int(it.get("stargazers_count") or 0), 20)
     score += recency + stars_pts
 
-    if target_ver and len(target_ver) >= 3 and abs(kver[2] - target_ver[2]) <= 15:
+    if target_ver and len(target_ver) >= 3 and target_ver[2] is not None and abs(kver[2] - target_ver[2]) <= 15:
         score += 15
         reasons.append("sublevel dekat stock")
 
@@ -386,7 +435,7 @@ def vet_repo_candidate(codename: str, it: dict, rom_keywords: tuple, target_ver=
     readme = gh_get(f"/repos/{repo}/readme")
     if isinstance(readme, dict) and "content" in readme:
         rtxt = base64.b64decode(readme["content"]).decode("utf-8", errors="ignore").lower()
-        if word_pat.search(rtxt):
+        if any(p.search(rtxt) for p in term_pats):
             score += 10
             reasons.append("README sebut device")
 
@@ -402,7 +451,7 @@ def vet_repo_candidate(codename: str, it: dict, rom_keywords: tuple, target_ver=
         score -= 15
         reasons.append(f"issue bootloop:{iss['total_count']} (-15)")
 
-    ok_fb, fail_fb = get_repo_feedback_stats(repo)
+    ok_fb, fail_fb = get_repo_feedback_stats(repo, codename=codename, rom_family=rom_type)
     if ok_fb:
         score += min(ok_fb * 15, 45)
         reasons.append(f"Boot OK:{ok_fb}x")
@@ -422,19 +471,23 @@ def vet_repo_candidate(codename: str, it: dict, rom_keywords: tuple, target_ver=
     }
 
 
-def search_github_candidates(codename: str, rom_type: str = "aosp", rom_info: str = "") -> list:
-    _, rom_kws = ROM_TYPE_MAP.get(rom_type, ROM_TYPE_MAP["other"])
-    target_ver = None
-    vm = re.search(r"\b(4\.14|4\.19|5\.4)\.(\d+)\b", rom_info or "")
-    if vm:
-        maj, minor = (int(x) for x in vm.group(1).split("."))
-        target_ver = (maj, minor, int(vm.group(2)))
-    ver_q = f"{target_ver[0]}.{target_ver[1]}" if target_ver else "4.19"
-    res = gh_get("/search/repositories", q=f"kernel {codename} {ver_q}", sort="stars", per_page=10)
-    items = (res or {}).get("items", [])[:10]
+def search_github_candidates(codename: str, rom_type: str = "aosp", rom_info: str = "", kernel_ver: str = "") -> list:
+    aliases = get_codename_aliases(codename)
+    target_ver = _parse_kernel_ver(kernel_ver, rom_info)
+    ver_q = f" {target_ver[0]}.{target_ver[1]}" if target_ver else ""
+
+    seen_repos = {}
+    for term in aliases[:3]:
+        res = gh_get("/search/repositories", q=f"kernel {term}{ver_q}", sort="stars", per_page=8)
+        for it in (res or {}).get("items", [])[:8]:
+            fn = it.get("full_name")
+            if fn and fn not in seen_repos:
+                seen_repos[fn] = it
+
+    items = sorted(seen_repos.values(), key=lambda x: int(x.get("stargazers_count") or 0), reverse=True)[:10]
     passed = []
     for it in items:
-        v = vet_repo_candidate(codename, it, rom_kws, target_ver=target_ver)
+        v = vet_repo_candidate(codename, it, rom_type, target_ver=target_ver, aliases=aliases)
         if v:
             passed.append(v)
     passed.sort(key=lambda x: x["score"], reverse=True)

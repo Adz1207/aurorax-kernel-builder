@@ -167,12 +167,21 @@ db.execute(
     """CREATE TABLE IF NOT EXISTS commit_feedback(
         repo TEXT,
         commit_sha TEXT,
-        codename TEXT,
+        codename TEXT DEFAULT '',
+        rom_family TEXT DEFAULT '',
         status TEXT DEFAULT 'unknown',
         ok_count INT DEFAULT 0,
         fail_count INT DEFAULT 0,
         updated_at INT DEFAULT 0,
-        PRIMARY KEY (repo, commit_sha)
+        PRIMARY KEY (repo, commit_sha, codename, rom_family)
+    )"""
+)
+db.execute(
+    """CREATE TABLE IF NOT EXISTS order_feedback(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        vote TEXT,
+        created_at INT
     )"""
 )
 db.execute(
@@ -186,15 +195,41 @@ db.execute(
         image TEXT,
         commit_sha TEXT DEFAULT '',
         device_profile TEXT DEFAULT '{}',
+        verified INT DEFAULT 0,
         PRIMARY KEY (codename, rom_family)
     )"""
 )
+_cf_cols = [r[1] for r in db.execute("PRAGMA table_info(commit_feedback)").fetchall()]
+if _cf_cols and "rom_family" not in _cf_cols:
+    db.execute("ALTER TABLE commit_feedback RENAME TO commit_feedback_legacy")
+    db.execute(
+        """CREATE TABLE commit_feedback(
+            repo TEXT,
+            commit_sha TEXT,
+            codename TEXT DEFAULT '',
+            rom_family TEXT DEFAULT '',
+            status TEXT DEFAULT 'unknown',
+            ok_count INT DEFAULT 0,
+            fail_count INT DEFAULT 0,
+            updated_at INT DEFAULT 0,
+            PRIMARY KEY (repo, commit_sha, codename, rom_family)
+        )"""
+    )
+    db.execute(
+        """INSERT OR IGNORE INTO commit_feedback(repo, commit_sha, codename, rom_family, status, ok_count, fail_count, updated_at)
+           SELECT repo, commit_sha, LOWER(COALESCE(codename, '')), '', status, ok_count, fail_count, updated_at
+           FROM commit_feedback_legacy"""
+    )
+    db.execute("DROP TABLE commit_feedback_legacy")
+
 for _alter_sql in (
     "ALTER TABLE orders_v3 ADD COLUMN priority INT DEFAULT 0",
     "ALTER TABLE orders_v3 ADD COLUMN commit_sha TEXT DEFAULT ''",
     "ALTER TABLE orders_v3 ADD COLUMN device_profile TEXT DEFAULT '{}'",
+    "ALTER TABLE orders_v3 ADD COLUMN rom_family TEXT DEFAULT ''",
     "ALTER TABLE catalog ADD COLUMN commit_sha TEXT DEFAULT ''",
     "ALTER TABLE catalog ADD COLUMN device_profile TEXT DEFAULT '{}'",
+    "ALTER TABLE catalog_rom ADD COLUMN verified INT DEFAULT 0",
     "ALTER TABLE wallets ADD COLUMN ref_earned INT DEFAULT 0",
     "ALTER TABLE gki_finasu_orders ADD COLUMN su_variant TEXT DEFAULT 'finasu'",
 ):
@@ -202,31 +237,45 @@ for _alter_sql in (
         db.execute(_alter_sql)
     except sqlite3.OperationalError:
         pass
+
 for row in DEFAULT_CATALOG:
     pin_sha = DEFAULT_CATALOG_SHAS.get((row[2], row[3]), "")
     db.execute(
         """INSERT INTO catalog(codename, label, repo, branch, defconfig, image, commit_sha)
            VALUES (?,?,?,?,?,?,?)
-           ON CONFLICT(codename) DO UPDATE SET
-             label=excluded.label, repo=excluded.repo, branch=excluded.branch,
-             defconfig=excluded.defconfig, image=excluded.image,
-             commit_sha=CASE WHEN catalog.commit_sha IS NULL OR catalog.commit_sha='' THEN excluded.commit_sha ELSE catalog.commit_sha END""",
+           ON CONFLICT(codename) DO NOTHING""",
         (*row, pin_sha),
     )
+    if pin_sha:
+        db.execute(
+            """UPDATE catalog SET commit_sha=?
+               WHERE codename=? AND repo=? AND branch=? AND (commit_sha IS NULL OR commit_sha='')""",
+            (pin_sha, row[0], row[2], row[3]),
+        )
     rf = infer_rom_family(row[1], row[2], row[3])
     db.execute(
-        """INSERT INTO catalog_rom(codename, rom_family, label, repo, branch, defconfig, image, commit_sha)
-           VALUES (?,?,?,?,?,?,?,?)
-           ON CONFLICT(codename, rom_family) DO UPDATE SET
-             label=excluded.label, repo=excluded.repo, branch=excluded.branch,
-             defconfig=excluded.defconfig, image=excluded.image,
-             commit_sha=CASE WHEN catalog_rom.commit_sha IS NULL OR catalog_rom.commit_sha='' THEN excluded.commit_sha ELSE catalog_rom.commit_sha END""",
+        """INSERT INTO catalog_rom(codename, rom_family, label, repo, branch, defconfig, image, commit_sha, verified)
+           VALUES (?,?,?,?,?,?,?,?,0)
+           ON CONFLICT(codename, rom_family) DO NOTHING""",
         (row[0], rf, row[1], row[2], row[3], row[4], row[5], pin_sha),
     )
+    if pin_sha:
+        db.execute(
+            """UPDATE catalog_rom SET commit_sha=?
+               WHERE codename=? AND rom_family=? AND repo=? AND branch=? AND (commit_sha IS NULL OR commit_sha='')""",
+            (pin_sha, row[0], rf, row[2], row[3]),
+        )
 db.commit()
 
 
 wallet_lock = db_lock
+
+
+def nonempty_profile(prof: str) -> str:
+    """Anggap '{}' atau whitespace sebagai profil kosong agar fallback tidak tertutup."""
+    p = (prof or "").strip()
+    return "" if (not p or p == "{}") else p
+
 
 def get_catalog():
     return db.execute("SELECT codename, label, repo, branch, defconfig, image FROM catalog ORDER BY codename").fetchall()
@@ -238,7 +287,7 @@ def get_device(codename: str):
 
 def get_device_for_rom(codename: str, rom_family: str):
     return db.execute(
-        "SELECT codename, rom_family, label, repo, branch, defconfig, image, COALESCE(commit_sha,''), COALESCE(device_profile,'{}') "
+        "SELECT codename, rom_family, label, repo, branch, defconfig, image, COALESCE(commit_sha,''), COALESCE(device_profile,'{}'), COALESCE(verified,0) "
         "FROM catalog_rom WHERE codename=? AND rom_family=?",
         (codename.lower(), rom_family.lower()),
     ).fetchone()
@@ -254,76 +303,235 @@ def get_supported_roms(codename: str) -> list:
     ]
 
 
-def upsert_catalog_rom(codename: str, rom_family: str, label: str, repo: str, branch: str, defconfig: str, image: str, commit_sha: str = ""):
+def get_supported_roms_status(codename: str) -> dict:
+    return {
+        r[0]: int(r[1] or 0)
+        for r in db.execute(
+            "SELECT rom_family, COALESCE(verified, 0) FROM catalog_rom WHERE codename=? ORDER BY rom_family",
+            (codename.lower(),),
+        ).fetchall()
+    }
+
+
+def upsert_catalog_rom(
+    codename: str,
+    rom_family: str,
+    label: str,
+    repo: str,
+    branch: str,
+    defconfig: str,
+    image: str,
+    commit_sha: str = "",
+    device_profile: str = "",
+):
+    code = codename.lower()
+    rf = rom_family.lower()
+    prof_clean = nonempty_profile(device_profile)
     db.execute(
-        """INSERT INTO catalog_rom(codename, rom_family, label, repo, branch, defconfig, image, commit_sha)
-           VALUES (?,?,?,?,?,?,?,?)
+        """INSERT INTO catalog_rom(codename, rom_family, label, repo, branch, defconfig, image, commit_sha, device_profile, verified)
+           VALUES (?,?,?,?,?,?,?,?,?,0)
            ON CONFLICT(codename, rom_family) DO UPDATE SET
-             label=excluded.label, repo=excluded.repo, branch=excluded.branch,
-             defconfig=excluded.defconfig, image=excluded.image,
-             commit_sha=CASE WHEN excluded.commit_sha!='' THEN excluded.commit_sha ELSE catalog_rom.commit_sha END""",
-        (codename.lower(), rom_family.lower(), label, repo, branch, defconfig, image, commit_sha),
+             label=excluded.label,
+             repo=excluded.repo,
+             branch=excluded.branch,
+             defconfig=excluded.defconfig,
+             image=excluded.image,
+             commit_sha=CASE WHEN excluded.commit_sha!='' THEN excluded.commit_sha ELSE catalog_rom.commit_sha END,
+             device_profile=CASE WHEN ? != '' THEN ? ELSE catalog_rom.device_profile END,
+             verified=CASE
+               WHEN catalog_rom.repo != excluded.repo
+                 OR catalog_rom.branch != excluded.branch
+                 OR (excluded.commit_sha != '' AND catalog_rom.commit_sha != excluded.commit_sha)
+               THEN 0
+               ELSE catalog_rom.verified
+             END""",
+        (code, rf, label, repo, branch, defconfig, image, commit_sha, prof_clean or "{}", prof_clean, prof_clean),
     )
     db.commit()
 
 
-def get_device_meta(codename: str) -> tuple[str, str]:
-    row = db.execute(
-        "SELECT COALESCE(commit_sha, ''), COALESCE(device_profile, '{}') FROM catalog WHERE codename=?",
-        (codename.lower(),),
-    ).fetchone()
-    return (row[0] or "", row[1] or "{}") if row else ("", "{}")
+def get_device_meta(codename: str, rom_family: str = "") -> tuple[str, str]:
+    code = (codename or "").strip().lower()
+    rf = (rom_family or "").strip().lower()
+    sha, prof = "", ""
+    if rf:
+        r = db.execute(
+            "SELECT COALESCE(commit_sha, ''), COALESCE(device_profile, '{}') FROM catalog_rom WHERE codename=? AND rom_family=?",
+            (code, rf),
+        ).fetchone()
+        if r:
+            sha = (r[0] or "").strip()
+            prof = nonempty_profile(r[1])
+    else:
+        rows = db.execute(
+            "SELECT COALESCE(commit_sha, ''), COALESCE(device_profile, '{}') FROM catalog_rom WHERE codename=? ORDER BY COALESCE(verified,0) DESC, rom_family ASC",
+            (code,),
+        ).fetchall()
+        for r_sha, r_prof in rows:
+            if not sha and (r_sha or "").strip():
+                sha = (r_sha or "").strip()
+            if not prof and nonempty_profile(r_prof):
+                prof = nonempty_profile(r_prof)
+    if not sha or not prof:
+        c_row = db.execute(
+            "SELECT COALESCE(commit_sha, ''), COALESCE(device_profile, '{}') FROM catalog WHERE codename=?",
+            (code,),
+        ).fetchone()
+        if c_row:
+            if not sha:
+                sha = (c_row[0] or "").strip()
+            if not prof:
+                prof = nonempty_profile(c_row[1])
+    return sha, (prof or "{}")
 
 
-def set_device_profile(codename: str, profile_json: str) -> bool:
-    cur = db.execute("UPDATE catalog SET device_profile=? WHERE codename=?", (profile_json, codename.lower()))
+def set_device_profile(codename: str, profile_json: str, rom_family: str = "") -> bool:
+    code = (codename or "").strip().lower()
+    rf = (rom_family or "").strip().lower()
+    updated = 0
+    if rf:
+        cur = db.execute(
+            "UPDATE catalog_rom SET device_profile=? WHERE codename=? AND rom_family=?",
+            (profile_json, code, rf),
+        )
+        updated += cur.rowcount
+    else:
+        cur1 = db.execute("UPDATE catalog_rom SET device_profile=? WHERE codename=?", (profile_json, code))
+        cur2 = db.execute("UPDATE catalog SET device_profile=? WHERE codename=?", (profile_json, code))
+        updated += cur1.rowcount + cur2.rowcount
     db.commit()
-    return cur.rowcount > 0
+    return updated > 0
 
 
-def pin_device_sha(codename: str, commit_sha: str):
+def pin_device_sha(codename: str, commit_sha: str, rom_family: str = ""):
     if not commit_sha:
         return
-    db.execute("UPDATE catalog SET commit_sha=? WHERE codename=?", (commit_sha, codename.lower()))
+    code = (codename or "").strip().lower()
+    rf = (rom_family or "").strip().lower()
+    if rf:
+        db.execute("UPDATE catalog_rom SET commit_sha=? WHERE codename=? AND rom_family=?", (commit_sha, code, rf))
+    else:
+        db.execute("UPDATE catalog_rom SET commit_sha=? WHERE codename=?", (commit_sha, code))
+        db.execute("UPDATE catalog SET commit_sha=? WHERE codename=?", (commit_sha, code))
     db.commit()
 
 
-def record_commit_feedback(repo: str, commit_sha: str, codename: str, is_ok: bool):
+def record_order_commit_feedback(
+    order_id: str,
+    user_id: int,
+    repo: str,
+    commit_sha: str,
+    codename: str,
+    rom_family: str,
+    is_ok: bool,
+) -> tuple[bool, str, dict]:
+    """Catat feedback Boot OK / Bootloop: maks 1 laporan/order, kunci per (repo, sha, codename, rom_family),
+    blokir hanya jika fail_count - ok_count >= 2, dan promosikan SHA + status verified ke catalog_rom."""
     import time as _t
+
     now = int(_t.time())
+    code = (codename or "").strip().lower()
+    rf = (rom_family or "").strip().lower()
     sha_key = (commit_sha or "").strip() or "HEAD"
-    row = db.execute(
-        "SELECT ok_count, fail_count FROM commit_feedback WHERE repo=? AND commit_sha=?",
-        (repo, sha_key),
-    ).fetchone()
-    ok_c = (row[0] if row else 0) + (1 if is_ok else 0)
-    fail_c = (row[1] if row else 0) + (0 if is_ok else 1)
-    status = "verified" if is_ok else "banned"
-    db.execute(
-        """INSERT OR REPLACE INTO commit_feedback(repo, commit_sha, codename, status, ok_count, fail_count, updated_at)
-           VALUES (?,?,?,?,?,?,?)""",
-        (repo, sha_key, codename, status, ok_c, fail_c, now),
-    )
-    if is_ok and commit_sha and len(commit_sha) >= 7:
-        db.execute("UPDATE catalog SET commit_sha=? WHERE codename=? AND repo=?", (commit_sha, codename.lower(), repo))
-    db.commit()
+    vote = "ok" if is_ok else "fail"
+    with db_lock:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute(
+                "INSERT OR IGNORE INTO order_feedback(order_id, user_id, vote, created_at) VALUES (?,?,?,?)",
+                (order_id, user_id, vote, now),
+            )
+            if cur.rowcount != 1:
+                db.rollback()
+                return False, "already_reported", {}
+            row = db.execute(
+                "SELECT ok_count, fail_count FROM commit_feedback WHERE repo=? AND commit_sha=? AND codename=? AND rom_family=?",
+                (repo, sha_key, code, rf),
+            ).fetchone()
+            ok_c = (int(row[0]) if row else 0) + (1 if is_ok else 0)
+            fail_c = (int(row[1]) if row else 0) + (0 if is_ok else 1)
+            if fail_c - ok_c >= 2:
+                status = "banned"
+            elif ok_c > 0 and ok_c >= fail_c:
+                status = "verified"
+            else:
+                status = "warning"
+            db.execute(
+                """INSERT OR REPLACE INTO commit_feedback(repo, commit_sha, codename, rom_family, status, ok_count, fail_count, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (repo, sha_key, code, rf, status, ok_c, fail_c, now),
+            )
+            promoted = False
+            if is_ok and status == "verified":
+                has_sha = bool(commit_sha and len(commit_sha) >= 7)
+                if has_sha:
+                    if rf:
+                        c1 = db.execute(
+                            "UPDATE catalog_rom SET commit_sha=?, verified=1 WHERE codename=? AND rom_family=? AND repo=?",
+                            (commit_sha, code, rf, repo),
+                        )
+                    else:
+                        c1 = db.execute(
+                            "UPDATE catalog_rom SET commit_sha=?, verified=1 WHERE codename=? AND repo=?",
+                            (commit_sha, code, repo),
+                        )
+                    db.execute("UPDATE catalog SET commit_sha=? WHERE codename=? AND repo=?", (commit_sha, code, repo))
+                    promoted = c1.rowcount > 0
+                else:
+                    if rf:
+                        c1 = db.execute(
+                            "UPDATE catalog_rom SET verified=1 WHERE codename=? AND rom_family=? AND repo=?",
+                            (code, rf, repo),
+                        )
+                    else:
+                        c1 = db.execute(
+                            "UPDATE catalog_rom SET verified=1 WHERE codename=? AND repo=?",
+                            (code, repo),
+                        )
+                    promoted = c1.rowcount > 0
+            db.commit()
+            return True, status, {"ok_count": ok_c, "fail_count": fail_c, "status": status, "promoted": promoted}
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            raise
 
 
-def is_commit_banned(repo: str, commit_sha: str) -> bool:
+def is_commit_banned(repo: str, commit_sha: str, codename: str = "", rom_family: str = "") -> bool:
     if not repo or not commit_sha:
         return False
+    code = (codename or "").strip().lower()
+    rf = (rom_family or "").strip().lower()
     row = db.execute(
-        "SELECT status FROM commit_feedback WHERE repo=? AND commit_sha=?",
-        (repo, commit_sha),
+        "SELECT status, ok_count, fail_count FROM commit_feedback WHERE repo=? AND commit_sha=? AND codename=? AND rom_family=?",
+        (repo, commit_sha, code, rf),
     ).fetchone()
-    return bool(row and row[0] == "banned")
+    if not row:
+        return False
+    status, ok_c, fail_c = row
+    return status == "banned" and (int(fail_c) - int(ok_c) >= 2)
 
 
-def get_repo_feedback_stats(repo: str) -> tuple[int, int]:
-    row = db.execute(
-        "SELECT COALESCE(SUM(ok_count),0), COALESCE(SUM(fail_count),0) FROM commit_feedback WHERE repo=?",
-        (repo,),
-    ).fetchone()
+def get_repo_feedback_stats(repo: str, codename: str = "", rom_family: str = "") -> tuple[int, int]:
+    code = (codename or "").strip().lower()
+    rf = (rom_family or "").strip().lower()
+    if code and rf:
+        row = db.execute(
+            "SELECT COALESCE(SUM(ok_count),0), COALESCE(SUM(fail_count),0) FROM commit_feedback WHERE repo=? AND codename=? AND rom_family=?",
+            (repo, code, rf),
+        ).fetchone()
+    elif code:
+        row = db.execute(
+            "SELECT COALESCE(SUM(ok_count),0), COALESCE(SUM(fail_count),0) FROM commit_feedback WHERE repo=? AND codename=?",
+            (repo, code),
+        ).fetchone()
+    else:
+        row = db.execute(
+            "SELECT COALESCE(SUM(ok_count),0), COALESCE(SUM(fail_count),0) FROM commit_feedback WHERE repo=?",
+            (repo,),
+        ).fetchone()
     return (int(row[0]), int(row[1])) if row else (0, 0)
 
 
