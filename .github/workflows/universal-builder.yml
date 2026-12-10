@@ -210,6 +210,94 @@ jobs:
           # Strip hardcoded -Werror / -Werror=... and duplicate LLD import-instr-limit from Makefiles cleanly
           sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g; s/-Wl,-mllvm,-import-instr-limit=[0-9]+//g; s/-mllvm[[:space:]]+-import-instr-limit=[0-9]+//g; s/--plugin-opt=-import-instr-limit=[0-9]+//g' Makefile
           find drivers sound net fs kernel arch -type f \( -name "Makefile" -o -name "Kbuild" \) -exec sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' {} + 2>/dev/null || true
+          # Probe installed Clang/LLD and strip unsupported toolchain-specific flags (e.g. MLGO regalloc/inliner, -funified-lto, -fsplit-machine-functions, Polly, broken $(nproc))
+          python3 - << 'EOF'
+          import os, re, subprocess, tempfile
+
+          targets = [p for p in ("Makefile", "arch/arm64/Makefile") if os.path.isfile(p)]
+
+          def run_cmd(cmd):
+              return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+          with tempfile.TemporaryDirectory() as td:
+              src = os.path.join(td, "t.c")
+              obj = os.path.join(td, "t.o")
+              lto_obj = os.path.join(td, "lto.o")
+              out = os.path.join(td, "t.out")
+              open(src, "w").write(
+                  "static int helper(int a, int b) { return a * b + 3; }\n"
+                  "int _start(int x, int y) { return x > 0 ? helper(x, y) + helper(y, x) : x - y; }\n"
+              )
+
+              def cc_ok(flags):
+                  return run_cmd(["clang", "--target=aarch64-linux-gnu", "-O2", *flags, "-c", src, "-o", obj]).returncode == 0
+
+              base_cc_ok = cc_ok([])
+              lto_ready = run_cmd(["clang", "--target=aarch64-linux-gnu", "-O2", "-flto=thin", "-c", src, "-o", lto_obj]).returncode == 0
+              if not lto_ready:
+                  run_cmd(["clang", "--target=aarch64-linux-gnu", "-O2", "-c", src, "-o", lto_obj])
+
+              def ld_ok(flags):
+                  return run_cmd(["ld.lld", "-m", "aarch64linux", "-e", "_start", *flags, lto_obj, "-o", out]).returncode == 0
+
+              base_ld_ok = ld_ok([])
+              strip_patterns = []
+
+              if (base_cc_ok and not cc_ok(["-mllvm", "-regalloc-enable-advisor=release"])) or (base_ld_ok and not ld_ok(["-mllvm", "-regalloc-enable-advisor=release"])):
+                  print("Stripping unsupported MLGO regalloc-enable-advisor flags")
+                  strip_patterns += [
+                      r"-mllvm\s+-regalloc-enable-advisor=[^\s\\]+",
+                      r"-Wl,-mllvm,-regalloc-enable-advisor=[^\s\\]+",
+                      r"--?plugin-opt=-regalloc-enable-advisor=[^\s\\]+",
+                  ]
+
+              if (base_cc_ok and not cc_ok(["-mllvm", "-enable-ml-inliner=release"])) or (base_ld_ok and not ld_ok(["-mllvm", "-enable-ml-inliner=release"])):
+                  print("Stripping unsupported MLGO enable-ml-inliner flags")
+                  strip_patterns += [
+                      r"-mllvm\s+-enable-ml-inliner=[^\s\\]+",
+                      r"-Wl,-mllvm,-enable-ml-inliner=[^\s\\]+",
+                      r"--?plugin-opt=-enable-ml-inliner=[^\s\\]+",
+                  ]
+
+              if base_cc_ok and not cc_ok(["-flto=thin", "-funified-lto"]):
+                  print("Stripping unsupported -funified-lto")
+                  strip_patterns.append(r"(?<!\S)-funified-lto(?!\S)")
+
+              if base_cc_ok and not cc_ok(["-fsplit-machine-functions"]):
+                  print("Stripping unsupported -fsplit-machine-functions")
+                  strip_patterns.append(r"(?<!\S)-fsplit-machine-functions(?!\S)")
+
+              if base_cc_ok and not cc_ok(["-mllvm", "-hot-cold-split=true"]):
+                  print("Stripping unsupported -mllvm -hot-cold-split")
+                  strip_patterns.append(r"-mllvm\s+-hot-cold-split=[^\s\\]+")
+
+              if base_cc_ok and not cc_ok(["-mllvm", "-polly"]):
+                  print("Stripping unsupported LLVM Polly flags (will also disable CONFIG_POLLY_CLANG)")
+                  strip_patterns.append(r"-mllvm\s+-polly[^\s\\]*")
+                  open(".aurorax_no_polly", "w").write("1\n")
+
+              if base_ld_ok and not ld_ok(["--plugin-opt=O3"]):
+                  print("Stripping unsupported --plugin-opt=O*")
+                  strip_patterns.append(r"(?<!\S)--?plugin-opt=O[0-3sz](?!\S)")
+
+              if base_ld_ok:
+                  mcpu_vals = set()
+                  for p in targets:
+                      mcpu_vals.update(re.findall(r"-mllvm\s+-mcpu=([^\s\\]+)", open(p).read()))
+                  for cpu in sorted(mcpu_vals):
+                      if not ld_ok(["-mllvm", f"-mcpu={cpu}"]):
+                          print(f"Stripping unsupported LLD -mllvm -mcpu={cpu}")
+                          strip_patterns.append(r"-mllvm\s+-mcpu=" + re.escape(cpu) + r"(?!\S)")
+
+              for p in targets:
+                  orig = open(p).read()
+                  s = re.sub(r"\$\(nproc(\s+--all)?\)", r"$(shell nproc\1)", orig)
+                  for pat in strip_patterns:
+                      s = re.sub(pat, "", s)
+                  if s != orig:
+                      open(p, "w").write(s)
+                      print(f"Sanitized unsupported toolchain flags in {p}")
+          EOF
           # Fix missing BINDER_DEBUG_ENTRY macro on upstreamed Samsung 4.14 trees (e.g. Exynos9611 M21/M31/M31s)
           if [ -f drivers/android/binder.c ] && grep -q 'BINDER_DEBUG_ENTRY(count);' drivers/android/binder.c && ! grep -q '#define BINDER_DEBUG_ENTRY' drivers/android/binder.c; then
             sed -i 's/BINDER_DEBUG_ENTRY(count);/DEFINE_SHOW_ATTRIBUTE(binder_count);/' drivers/android/binder.c
@@ -232,7 +320,7 @@ jobs:
               sed -i -E 's/extern[[:space:]]+int[[:space:]]+ksu_handle_devpts\([^;]*\);/static inline int ksu_handle_devpts(struct inode *inode) { return 0; }/' drivers/tty/pty.c
             fi
             # Guard legacy manual KSU hooks in VFS/input files so they only compile when CONFIG_KSU_MANUAL_HOOK=y
-            for hf in fs/read_write.c fs/exec.c fs/open.c fs/stat.c drivers/input/input.c; do
+            for hf in fs/read_write.c fs/exec.c fs/open.c fs/stat.c fs/devpts/inode.c drivers/input/input.c; do
               if [ -f "$hf" ] && grep -q "ksu_handle_" "$hf"; then
                 sed -i 's/^#ifdef CONFIG_KSU$/#if defined(CONFIG_KSU) \&\& defined(CONFIG_KSU_MANUAL_HOOK)/' "$hf"
               fi
@@ -345,7 +433,10 @@ jobs:
             --enable KALLSYMS_ALL \
             --enable OVERLAY_FS
           if [ "$MODE" = "folkpatch" ]; then
-            ./scripts/config --file out/.config --disable KALLSYMS_BASE_RELATIVE
+            ./scripts/config --file out/.config --disable KALLSYMS_BASE_RELATIVE --disable KSU
+          fi
+          if [ -f .aurorax_no_polly ]; then
+            ./scripts/config --file out/.config --disable POLLY_CLANG
           fi
           # Apply optional per-device profile overrides (disable_configs / enable_configs) from JSON input
           P="${DEVICE_PROFILE:-}"
