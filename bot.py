@@ -1032,7 +1032,7 @@ def build_main_menu(page: int = 0):
         f"• Kernel / FinaSU Built-in (*AuroraX*): `Rp{PRICE_AURORA:,}`\n"
         f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
         f"• Kernel *Samsung* (incl. opsi Odin `.tar`): `Rp{PRICE_SAMSUNG_AURORA:,}` / Custom `Rp{PRICE_SAMSUNG_CUSTOM:,}`\n"
-        f"• Voucher Masa Aktif *Aurora Module*: `Rp{PRICE_VOUCHER_USER:,}` / voucher\n"
+        "• Voucher Masa Aktif *Aurora Module*: _Khusus Admin Terdaftar_\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
         "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile.\n\n"
         "📱 *Pilih Merk HP (Kernel < 5.10)* atau pilih layanan di bawah:"
@@ -1516,14 +1516,12 @@ def build_voucher_menu(username: str) -> tuple[str, InlineKeyboardMarkup]:
             "Pilih paket atau jumlah voucher di bawah:"
         )
     else:
-        kb.add(InlineKeyboardButton(f"🎟️ Beli 1 Voucher — Rp{PRICE_VOUCHER_USER:,}", callback_data="vbuy:1"))
-        kb.add(InlineKeyboardButton("✏️ Beli Lebih dari 1 (Input Jumlah)", callback_data="vbuy:custom"))
         kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
         text = (
-            "🎟️ *Voucher Masa Aktif Aurora Module*\n\n"
-            f"💰 *Harga Ecer:* `Rp{PRICE_VOUCHER_USER:,}` / voucher\n\n"
-            "Setelah pembayaran dikonfirmasi, admin akan menginput voucher masa aktif Anda ke server dan bot akan mengirim notifikasi saat sudah aktif.\n\n"
-            "Pilih jumlah pembelian di bawah:"
+            "🔒 *Akses Dibatasi — Voucher Masa Aktif Aurora Module*\n\n"
+            "Layanan pembelian *Voucher Masa Aktif Aurora Module* hanya tersedia untuk *Admin terdaftar*.\n"
+            "Akun Anda saat ini belum memiliki status Admin.\n\n"
+            "Silakan hubungi owner/admin utama untuk mendaftarkan username Anda."
         )
     return text, kb
 
@@ -1566,7 +1564,14 @@ def notify_owner_voucher_paid(oid: str, pay_method: str, proof_file_id: str = ""
 def create_voucher_order_and_invoice(uid: int, chat_id: int, username: str, qty: int):
     uname = (username or "").lstrip("@")
     is_vadm = is_voucher_admin(uname)
-    unit_price, base_total, tier_lbl = calc_voucher_price(qty, is_vadm)
+    if not is_vadm:
+        bot.send_message(
+            chat_id,
+            "🔒 *Akses Ditolak.*\nLayanan pembelian Voucher Masa Aktif Aurora Module khusus *Admin terdaftar*.",
+            parse_mode="Markdown",
+        )
+        return
+    unit_price, base_total, tier_lbl = calc_voucher_price(qty, True)
     qris_amt = with_unique_code(base_total)
     oid = f"AV{int(time.time()) % 100000}"
     if db.execute("SELECT 1 FROM voucher_orders WHERE order_id=?", (oid,)).fetchone():
@@ -1621,26 +1626,20 @@ def cb_voucher_menu(c):
 def cb_voucher_buy(c):
     uid = c.from_user.id
     uname = c.from_user.username or ""
-    is_vadm = is_voucher_admin(uname)
+    if not is_voucher_admin(uname):
+        return bot.answer_callback_query(c.id, "🔒 Akses ditolak. Pembelian voucher khusus Admin terdaftar.", show_alert=True)
     val = c.data.split(":", 1)[1]
     if val == "custom":
         user_state[uid] = {"step": "wait_voucher_qty"}
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton("⬅️ Batal", callback_data="tool:voucher"))
-        if is_vadm:
-            prompt = (
-                "✏️ *Input Jumlah Voucher (Admin)*\n\n"
-                f"• 1–4 voucher: `Rp{PRICE_VOUCHER_ADMIN_RETAIL:,}` / voucher\n"
-                f"• 5–24 voucher: `Rp{PRICE_VOUCHER_ADMIN_BULK:,}` / voucher\n"
-                f"• 25 voucher: `Rp{PRICE_VOUCHER_ADMIN_25:,}`\n\n"
-                "Ketik angka jumlah voucher yang ingin dibeli (contoh: `3` atau `12`):"
-            )
-        else:
-            prompt = (
-                "✏️ *Input Jumlah Voucher*\n\n"
-                f"Harga ecer: `Rp{PRICE_VOUCHER_USER:,}` / voucher.\n"
-                "Ketik angka jumlah voucher yang ingin dibeli (contoh: `2`):"
-            )
+        prompt = (
+            "✏️ *Input Jumlah Voucher (Admin)*\n\n"
+            f"• 1–4 voucher: `Rp{PRICE_VOUCHER_ADMIN_RETAIL:,}` / voucher\n"
+            f"• 5–24 voucher: `Rp{PRICE_VOUCHER_ADMIN_BULK:,}` / voucher\n"
+            f"• 25 voucher: `Rp{PRICE_VOUCHER_ADMIN_25:,}`\n\n"
+            "Ketik angka jumlah voucher yang ingin dibeli (contoh: `3` atau `12`):"
+        )
         bot.answer_callback_query(c.id)
         try:
             bot.edit_message_text(prompt, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
@@ -1653,8 +1652,6 @@ def cb_voucher_buy(c):
         return bot.answer_callback_query(c.id, "Jumlah tidak valid.", show_alert=True)
     if qty < 1 or qty > 100:
         return bot.answer_callback_query(c.id, "Jumlah harus antara 1–100.", show_alert=True)
-    if not is_vadm and qty in (5, 10, 15, 20, 25):
-        return bot.answer_callback_query(c.id, "Paket ini khusus Admin terdaftar.", show_alert=True)
     bot.answer_callback_query(c.id, f"Menyiapkan invoice {qty} voucher...")
     create_voucher_order_and_invoice(uid, c.message.chat.id, uname, qty)
 
@@ -4005,7 +4002,7 @@ def cmd_del_voucher_admin(msg):
     u = parts[1].lstrip("@").lower()
     ok = del_voucher_admin(u)
     if ok:
-        bot.reply_to(msg, f"Username `@{u}` dihapus dari daftar *Admin Voucher* (kembali ke tarif user biasa Rp{PRICE_VOUCHER_USER:,}).", parse_mode="Markdown")
+        bot.reply_to(msg, f"Username `@{u}` dihapus dari daftar *Admin Voucher* (akses pembelian voucher diblokir).", parse_mode="Markdown")
     else:
         bot.reply_to(msg, f"Username `@{u}` tidak ditemukan di daftar Admin Voucher.", parse_mode="Markdown")
 
@@ -4352,13 +4349,14 @@ def handle_text(msg):
         return
 
     if step == "wait_voucher_qty":
+        if not is_voucher_admin(msg.from_user.username or ""):
+            user_state.pop(uid, None)
+            return bot.reply_to(msg, "🔒 Akses ditolak. Layanan pembelian voucher hanya untuk *Admin terdaftar*.", parse_mode="Markdown")
         if not txt.isdigit():
             return bot.reply_to(msg, "Masukkan angka jumlah voucher yang valid (contoh: `2` atau `10`).", parse_mode="Markdown")
         qty = int(txt)
-        is_vadm = is_voucher_admin(msg.from_user.username or "")
-        max_q = 25 if is_vadm else 20
-        if qty < 1 or qty > max_q:
-            return bot.reply_to(msg, f"Jumlah voucher harus antara `1` sampai `{max_q}`.", parse_mode="Markdown")
+        if qty < 1 or qty > 25:
+            return bot.reply_to(msg, "Jumlah voucher harus antara `1` sampai `25`.", parse_mode="Markdown")
         user_state.pop(uid, None)
         return create_voucher_order_and_invoice(uid, msg.chat.id, msg.from_user.username or "", qty)
 
