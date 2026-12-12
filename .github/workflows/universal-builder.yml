@@ -229,6 +229,20 @@ jobs:
               print("Patched arch/arm64/crypto/aes-modes.S for Clang IAS 128-bit literal")
           EOF
           fi
+          # Fix Clang IAS (LLVM_IAS=1) ".weak X + ENTRY(X) -> changed binding to STB_GLOBAL" in 4.19 arch/arm64/lib/*.S
+          python3 - << 'EOF'
+          import glob, re
+          for p in glob.glob("arch/arm64/lib/*.S"):
+              s = open(p).read()
+              ns = re.sub(
+                  r"(?m)^[ \t]*\.weak[ \t]+(\w+)[ \t]*\n(ENTRY\(__\1\)[ \t]*\n)ENTRY\(\1\)",
+                  r"\2WEAK(\1)",
+                  s,
+              )
+              if ns != s:
+                  open(p, "w").write(ns)
+                  print(f"Patched {p} (.weak + ENTRY -> WEAK) for Clang IAS")
+          EOF
           # Strip hardcoded -Werror / -Werror=... and duplicate LLD import-instr-limit from Makefiles cleanly
           sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g; s/-Wl,-mllvm,-import-instr-limit=[0-9]+//g; s/-mllvm[[:space:]]+-import-instr-limit=[0-9]+//g; s/--plugin-opt=-import-instr-limit=[0-9]+//g' Makefile
           find drivers sound net fs kernel arch -type f \( -name "Makefile" -o -name "Kbuild" \) -exec sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' {} + 2>/dev/null || true
