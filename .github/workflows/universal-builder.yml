@@ -465,10 +465,18 @@ jobs:
           ./scripts/config --file out/.config \
             --set-str LOCALVERSION "-$BRAND" \
             --disable LOCALVERSION_AUTO \
+            --enable DEBUG_KERNEL \
             --enable KALLSYMS \
             --enable KALLSYMS_ALL \
             --enable OVERLAY_FS \
             --enable SECTION_MISMATCH_WARN_ONLY
+          # Auto-disable Samsung Knox/RKP/DEFEX/KDP/FIVE/UH protections so FolkPatch/APatch/KSU boot & run cleanly on One UI
+          for scfg in UH RKP KDP KDP_CRED KDP_NS RUSTUH_RKP RUSTUH_KDP SECURITY_DEFEX DEFEX_KERNEL_ONLY FIVE PROCA TIMA TIMA_LKMAUTH TIMA_RKP; do
+            if grep -qx "CONFIG_${scfg}=y" out/.config; then
+              echo "Disabling Samsung protection: CONFIG_${scfg}"
+              ./scripts/config --file out/.config --disable "$scfg"
+            fi
+          done
           if [ "$MODE" = "folkpatch" ]; then
             ./scripts/config --file out/.config --disable KALLSYMS_BASE_RELATIVE --disable KSU
           fi
