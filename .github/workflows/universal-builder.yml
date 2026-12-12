@@ -475,6 +475,15 @@ jobs:
           if [ -f .aurorax_no_polly ]; then
             ./scripts/config --file out/.config --disable POLLY_CLANG
           fi
+          # Prevent GitHub Actions runner OOM (exit 143) during Full LTO vmlinux.o link by switching Full LTO -> ThinLTO
+          if grep -qx "CONFIG_LTO_CLANG=y" out/.config && ! grep -qx "CONFIG_THINLTO=y" out/.config; then
+            echo "Full LTO detected -> switching to CONFIG_THINLTO=y to prevent runner OOM"
+            ./scripts/config --file out/.config --enable THINLTO
+          fi
+          if grep -qx "CONFIG_LTO_CLANG_FULL=y" out/.config; then
+            echo "Full LTO (5.10+) detected -> switching to CONFIG_LTO_CLANG_THIN=y"
+            ./scripts/config --file out/.config --disable LTO_CLANG_FULL --enable LTO_CLANG_THIN
+          fi
           # Apply optional per-device profile overrides (disable_configs / enable_configs) from JSON input
           P="${DEVICE_PROFILE:-}"
           [ -n "$P" ] || P='{}'
