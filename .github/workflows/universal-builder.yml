@@ -207,6 +207,11 @@ jobs:
           # Clean any old/outdated embedded KernelSU / su_variants Kconfig references first (incl. drivers/staging/kernelsu & security/kernelsu)
           rm -rf drivers/kernelsu drivers/staging/kernelsu security/kernelsu KernelSU KernelSU-Next
           sed -i '/kernelsu/Id; /su_variants\.Kconfig/d' drivers/Makefile drivers/Kconfig drivers/staging/Makefile drivers/staging/Kconfig security/Makefile security/Kconfig 2>/dev/null || true
+          # Clean broken/uninitialized net/wireguard submodule references (e.g. broken .gitmodules or stray +obj- lines in net/Makefile)
+          if [ ! -f net/wireguard/Kconfig ]; then
+            sed -i '/wireguard\/Kconfig/d' net/Kconfig 2>/dev/null || true
+            sed -i '/wireguard\//d' net/Makefile 2>/dev/null || true
+          fi
           # Strip hardcoded -Werror / -Werror=... and duplicate LLD import-instr-limit from Makefiles cleanly
           sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g; s/-Wl,-mllvm,-import-instr-limit=[0-9]+//g; s/-mllvm[[:space:]]+-import-instr-limit=[0-9]+//g; s/--plugin-opt=-import-instr-limit=[0-9]+//g' Makefile
           find drivers sound net fs kernel arch -type f \( -name "Makefile" -o -name "Kbuild" \) -exec sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' {} + 2>/dev/null || true
