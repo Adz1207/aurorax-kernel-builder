@@ -212,6 +212,23 @@ jobs:
             sed -i '/wireguard\/Kconfig/d' net/Kconfig 2>/dev/null || true
             sed -i '/wireguard\//d' net/Makefile 2>/dev/null || true
           fi
+          # Fix Clang IAS (LLVM_IAS=1) 128-bit literal error in older 4.19 arch/arm64/crypto/aes-modes.S
+          if [ -f arch/arm64/crypto/aes-modes.S ] && grep -q '0x30000000200000001' arch/arm64/crypto/aes-modes.S; then
+            python3 - << 'EOF'
+          import re
+          p = "arch/arm64/crypto/aes-modes.S"
+          s = open(p).read()
+          if ".Lctr_addends:" not in s:
+              s = re.sub(r"ldr\s+q8,\s*=0x30000000200000001", "ldr\t\tq8, .Lctr_addends", s, count=1)
+              s = s.replace(
+                  "AES_ENDPROC(aes_ctr_encrypt)",
+                  "\t.align\t\t4\n.Lctr_addends:\n\t.word\t\t1, 2, 3, 0\nAES_ENDPROC(aes_ctr_encrypt)",
+                  1,
+              )
+              open(p, "w").write(s)
+              print("Patched arch/arm64/crypto/aes-modes.S for Clang IAS 128-bit literal")
+          EOF
+          fi
           # Strip hardcoded -Werror / -Werror=... and duplicate LLD import-instr-limit from Makefiles cleanly
           sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g; s/-Wl,-mllvm,-import-instr-limit=[0-9]+//g; s/-mllvm[[:space:]]+-import-instr-limit=[0-9]+//g; s/--plugin-opt=-import-instr-limit=[0-9]+//g' Makefile
           find drivers sound net fs kernel arch -type f \( -name "Makefile" -o -name "Kbuild" \) -exec sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' {} + 2>/dev/null || true
