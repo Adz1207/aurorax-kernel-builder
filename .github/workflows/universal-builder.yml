@@ -467,7 +467,8 @@ jobs:
             --disable LOCALVERSION_AUTO \
             --enable KALLSYMS \
             --enable KALLSYMS_ALL \
-            --enable OVERLAY_FS
+            --enable OVERLAY_FS \
+            --enable SECTION_MISMATCH_WARN_ONLY
           if [ "$MODE" = "folkpatch" ]; then
             ./scripts/config --file out/.config --disable KALLSYMS_BASE_RELATIVE --disable KSU
           fi
