@@ -167,7 +167,7 @@ fce_lock = threading.Lock()
 lz4_lock = threading.Lock()
 
 
-def download_large_via_telethon(chat_id: int, message_id: int, max_bytes: int = 25165824) -> bytes:
+def download_large_via_telethon(chat_id: int, message_id: int, max_bytes: int = 68 * 1024 * 1024) -> bytes:
     if not (TG_API_ID and TG_API_HASH):
         raise RuntimeError("TG_API_ID / TG_API_HASH belum diset di .env")
     from telethon import TelegramClient
@@ -306,7 +306,7 @@ def run_fcetool_job(oid: str):
         if boot_file_for_scan:
             try:
                 with open(boot_file_for_scan, "rb") as fp:
-                    scan = inspect_boot_bytes(fp.read(25165824))
+                    scan = inspect_boot_bytes(fp.read(68 * 1024 * 1024))
                 if scan.get("ok"):
                     bot.send_message(chat_id, format_scan_report(scan), parse_mode="Markdown")
             except Exception:
@@ -3832,7 +3832,7 @@ def handle_document(msg):
                         with open(out_p, "rb") as f:
                             bot.send_document(msg.chat.id, f, caption=cap, parse_mode="Markdown", visible_file_name=out_name)
                     with open(out_p, "rb") as f:
-                        head24 = f.read(25165824)
+                        head24 = f.read(68 * 1024 * 1024)
                 kind, res, label_txt = classify_extracted_img(out_name, head24)
                 del head24
                 prev_st = user_state.get(uid) or {}
@@ -3884,7 +3884,7 @@ def handle_document(msg):
     wait_m = bot.reply_to(msg, "Memeriksa `AnyKernel3 .zip`..." if is_zip else "Memeriksa `boot.img`...", parse_mode="Markdown")
     try:
         if doc.file_size and doc.file_size > 19 * 1024 * 1024:
-            max_b = 65 * 1024 * 1024 if is_zip else 25165824
+            max_b = 68 * 1024 * 1024
             raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=max_b)
         else:
             fi = bot.get_file(doc.file_id)
@@ -4541,11 +4541,11 @@ def handle_text(msg):
             return bot.reply_to(msg, "Kirim file `boot.img` (<= 20 MB) atau link HTTP/HTTPS publik yang valid.", parse_mode="Markdown")
         wait_m = bot.reply_to(msg, "Mengunduh header `boot.img` & memeriksa...", parse_mode="Markdown")
         try:
-            r, _ = safe_http_request("GET", url, headers={"Range": "bytes=0-25165823"}, stream=True, timeout=20)
+            r, _ = safe_http_request("GET", url, headers={"Range": "bytes=0-71303167"}, stream=True, timeout=30)
             buf = bytearray()
             for chunk in r.iter_content(chunk_size=131072):
                 buf.extend(chunk)
-                if len(buf) >= 25165824:
+                if len(buf) >= 71303168:
                     break
             res = inspect_boot_bytes(bytes(buf))
         except Exception as e:
