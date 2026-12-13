@@ -69,6 +69,16 @@ on:
         required: false
         default: "{}"
         type: string
+      output_fmt:
+        description: "Output format: zip (AnyKernel3) or tar (Odin .tar + AnyKernel3)"
+        required: false
+        default: "zip"
+        type: string
+      boot_source:
+        description: "Public HTTPS URL to stock boot.img / boot.img.lz4 / .gz (required when output_fmt=tar)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -90,6 +100,8 @@ env:
   ARCH_TOPIC: ${{ inputs.archive_topic_id }}
   TESTI_CHAT: ${{ inputs.testi_chat_id }}
   DEVICE_PROFILE: ${{ inputs.device_profile }}
+  OUTPUT_FMT: ${{ inputs.output_fmt }}
+  BOOT_SOURCE: ${{ inputs.boot_source }}
   MAKE_ARGS: >-
     ARCH=arm64 O=out CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm
     OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
@@ -106,6 +118,7 @@ jobs:
     timeout-minutes: 180
     outputs:
       outzip: ${{ steps.pkg.outputs.outzip }}
+      outtar: ${{ steps.pkg.outputs.outtar }}
       krel: ${{ steps.pkg.outputs.krel }}
       code: ${{ steps.pkg.outputs.code }}
       today: ${{ steps.pkg.outputs.today }}
@@ -698,8 +711,46 @@ jobs:
           SIZE=$(stat -c%s "$OUTZIP")
           [ "$SIZE" -gt 3000000 ] || { echo "GAGAL: ZIP terlalu kecil ($SIZE byte), kemungkinan image kosong" | tee -a build.log; exit 1; }
           echo "=== Verifikasi ZIP Lolos: $OUTZIP | IMG=$IMG ($KSIZE B) | DTB_PACKED=$DTB_PACKED ==="
+          OUTTAR=""
+          if [ "${OUTPUT_FMT:-zip}" = "tar" ] && [ -n "${BOOT_SOURCE:-}" ]; then
+            echo "=== Merakit Odin .tar dari stock boot.img pemesan ==="
+            mkdir -p odin_work
+            curl -fL --retry 3 --max-time 180 --max-filesize 268435456 "$BOOT_SOURCE" -o odin_work/raw_input \
+              || { echo "GAGAL: gagal mengunduh boot.img stock pemesan untuk Odin .tar" | tee -a build.log; exit 1; }
+            MAGIC=$(od -An -tx1 -N4 odin_work/raw_input | tr -d ' \n')
+            if [ "$MAGIC" = "04224d18" ]; then
+              lz4 -d -f odin_work/raw_input odin_work/stock_boot.img
+            elif [ "${MAGIC:0:4}" = "1f8b" ]; then
+              gzip -dc odin_work/raw_input > odin_work/stock_boot.img
+            else
+              cp odin_work/raw_input odin_work/stock_boot.img
+            fi
+            head -c 8 odin_work/stock_boot.img | grep -q "ANDROID!" \
+              || { echo "GAGAL: file stock boot.img pemesan tidak valid (header ANDROID! tidak ditemukan)" | tee -a build.log; exit 1; }
+            curl -fL --retry 3 --max-time 120 \
+              "https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk" \
+              -o odin_work/magisk.apk \
+              || { echo "GAGAL: gagal mengunduh magiskboot resmi (Magisk v28.1)" | tee -a build.log; exit 1; }
+            unzip -p odin_work/magisk.apk lib/x86_64/libmagiskboot.so > odin_work/magiskboot
+            chmod +x odin_work/magiskboot
+            (
+              cd odin_work
+              ./magiskboot unpack stock_boot.img
+              cp "../$BOOT/$IMG" kernel
+              ./magiskboot repack stock_boot.img
+              mv new-boot.img boot.img
+              head -c 8 boot.img | grep -q "ANDROID!"
+              BSIZE=$(stat -c%s boot.img)
+              [ "$BSIZE" -gt 4000000 ] || { echo "GAGAL: ukuran boot.img hasil repack terlalu kecil ($BSIZE B)"; exit 1; }
+              tar -H ustar -cf "../AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}-Odin.tar" boot.img
+            ) || { echo "GAGAL: repack magiskboot / pembuatan Odin .tar gagal" | tee -a build.log; exit 1; }
+            OUTTAR="AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}-Odin.tar"
+            TSIZE=$(stat -c%s "$OUTTAR")
+            echo "=== Verifikasi Odin .tar Lolos: $OUTTAR ($TSIZE B) ==="
+          fi
           {
             echo "outzip=$OUTZIP"
+            echo "outtar=$OUTTAR"
             echo "krel=$KREL"
             echo "code=$CODE"
             echo "today=$TODAY"
@@ -711,7 +762,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.order_id }}-${{ steps.pkg.outputs.outzip }}
-          path: ${{ steps.pkg.outputs.outzip }}
+          path: |
+            ${{ steps.pkg.outputs.outzip }}
+            ${{ steps.pkg.outputs.outtar }}
           retention-days: 14
           if-no-files-found: error
 
@@ -748,6 +801,7 @@ jobs:
           TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           OUTZIP: ${{ needs.build.outputs.outzip }}
+          OUTTAR: ${{ needs.build.outputs.outtar }}
           KREL: ${{ needs.build.outputs.krel }}
           CODE: ${{ needs.build.outputs.code }}
           TODAY: ${{ needs.build.outputs.today }}
@@ -763,10 +817,10 @@ jobs:
             exit 1
           fi
 
-          send_doc() {
-            local chat="$1" cap="$2" topic="${3:-}" kb="${4:-}" i R
+          send_file() {
+            local file="$1" chat="$2" cap="$3" topic="${4:-}" kb="${5:-}" i R
             for i in 1 2 3; do
-              local args=(--max-time 300 --form-string "chat_id=$chat" --form-string "caption=$cap" -F "document=@$OUTZIP")
+              local args=(--max-time 300 --form-string "chat_id=$chat" --form-string "caption=$cap" -F "document=@$file")
               if [ -n "$topic" ] && [ "$topic" != "0" ]; then
                 args+=(--form-string "message_thread_id=$topic")
               fi
@@ -775,11 +829,30 @@ jobs:
               fi
               R=$(curl -s "${args[@]}" "$API/sendDocument" || true)
               if echo "$R" | jq -e '.ok == true' >/dev/null 2>&1; then return 0; fi
-              echo "Kirim ke $chat gagal (percobaan $i): $(echo "$R" | head -c 200)"
+              echo "Kirim $file ke $chat gagal (percobaan $i): $(echo "$R" | head -c 200)"
               sleep 5
             done
             return 1
           }
+
+          send_doc() {
+            send_file "$OUTZIP" "$@"
+          }
+
+          TAR_SEND=""
+          TAR_WRAPPED=0
+          if [ -n "${OUTTAR:-}" ] && [ -f "$OUTTAR" ]; then
+            TSIZE=$(stat -c%s "$OUTTAR")
+            if [ "$TSIZE" -le 52428800 ]; then
+              TAR_SEND="$OUTTAR"
+            else
+              zip -9 "${OUTTAR}.zip" "$OUTTAR"
+              if [ "$(stat -c%s "${OUTTAR}.zip")" -le 52428800 ]; then
+                TAR_SEND="${OUTTAR}.zip"
+                TAR_WRAPPED=1
+              fi
+            fi
+          fi
 
           RC=0
           USER_OK=1
@@ -792,6 +865,16 @@ jobs:
               "$ORDER_ID" "$BRAND" "$MODE" "$DTB_NOTE")
             FB_KB=$(printf '{"inline_keyboard":[[{"text":"✅ Boot OK","callback_data":"bootfb:ok:%s"},{"text":"❌ Bootloop","callback_data":"bootfb:fail:%s"}]]}' "$ORDER_ID" "$ORDER_ID")
             if ! send_doc "$CHAT_ID" "$CAP" "" "$FB_KB"; then USER_OK=0; RC=1; fi
+            if [ -n "$TAR_SEND" ]; then
+              WRAP_NOTE=""
+              [ "$TAR_WRAPPED" = 1 ] && WRAP_NOTE=" (Ekstrak .zip ini dulu untuk mendapatkan file .tar siap Odin)"
+              TCAP=$(printf '📲 ODIN .TAR SIAP FLASH — Order #%s (%s / %s)%s\n\nCara Flash di Odin:\n1. Bootloader wajib Unlocked & vbmeta disable verification.\n2. Masukkan file .tar ke slot AP di Odin lalu klik Start.\n3. Jika mode folkpatch: ekstrak boot.img dari .tar ini -> patch di FolkPatch Manager -> bungkus ulang via /totar di bot.' \
+                "$ORDER_ID" "$BRAND" "$MODE" "$WRAP_NOTE")
+              send_file "$TAR_SEND" "$CHAT_ID" "$TCAP" || RC=1
+              if [ -n "$ADMIN_CHAT_ID" ] && [ "$CHAT_ID" != "$ADMIN_CHAT_ID" ]; then
+                send_file "$TAR_SEND" "$ADMIN_CHAT_ID" "📲 Salinan Odin .tar Order #$ORDER_ID ($CODE / $MODE)" || true
+              fi
+            fi
             if [ -n "$ADMIN_CHAT_ID" ] && [ "$CHAT_ID" != "$ADMIN_CHAT_ID" ]; then
               if [ "$USER_OK" = 1 ]; then HEAD="✅ Build SUKSES & ZIP terkirim ke pemesan!"; else HEAD="⚠️ Build SUKSES tapi GAGAL kirim ke pemesan — kirim manual!"; fi
               MSG=$(printf '%s\nOrder: #%s\nRepo: %s (%s)\nMode: %s | Brand: %s\nFile: %s\nChat ID Pemesan: %s' \

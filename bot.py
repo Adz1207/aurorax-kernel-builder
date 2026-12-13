@@ -80,6 +80,7 @@ from aurorax.config import (  # noqa: E402
     PRICE_SMALI,
     PRICE_SMALI_DEODEX,
     PRICE_PRIORITY,
+    PRICE_ODIN_TAR,
     WALLET_DISCOUNT,
     PRICE_VOUCHER_USER,
     PRICE_VOUCHER_ADMIN_RETAIL,
@@ -454,6 +455,8 @@ def trigger_gh_build(
     commit_sha: str = "",
     device_profile: str = "",
     rom_family: str = "",
+    output_fmt: str = "zip",
+    boot_source: str = "",
 ) -> tuple[bool, int]:
     bkey = classify_device_brand(codename, label, repo)
     arch_chat, arch_topic = get_archive_target(bkey)
@@ -493,6 +496,8 @@ def trigger_gh_build(
                 "archive_topic_id": arch_topic,
                 "testi_chat_id": get_fsub_config()[0],
                 "device_profile": prof_json,
+                "output_fmt": (output_fmt or "zip").strip().lower(),
+                "boot_source": (boot_source or "").strip(),
             },
         },
         timeout=15,
@@ -548,6 +553,69 @@ def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str, s
         timeout=15,
     )
     return r.status_code == 204, r.status_code
+
+
+def bridge_boot_to_tmpfiles(chat_id: int, msg_id: int, file_id: str, file_size: int, fname: str = "boot.img") -> str:
+    """Unduh boot.img / boot.img.lz4 dari Telegram, validasi header, gzip bila perlu, lalu upload ke tmpfiles.org untuk GitHub Actions."""
+    import gzip as _gzip
+
+    if file_size and file_size > 150 * 1024 * 1024:
+        raise RuntimeError("Ukuran file terlalu besar (> 150 MB). Kompres dulu ke .lz4 / .gz atau kirim link Google Drive.")
+    tmp_dir = tempfile.mkdtemp(prefix="odinboot_")
+    raw_path = os.path.join(tmp_dir, "input_boot")
+    up_path = os.path.join(tmp_dir, "boot.img.gz")
+    try:
+        if file_size and file_size > 19 * 1024 * 1024:
+            if not (TG_API_ID and TG_API_HASH):
+                raise RuntimeError("File > 19 MB butuh TG_API_ID/TG_API_HASH atau kirim link download publik (Google Drive / tmpfiles.org).")
+            from telethon import TelegramClient
+
+            async def _dl():
+                client = TelegramClient(os.path.join(tmp_dir, "dl"), TG_API_ID, TG_API_HASH)
+                await client.start(bot_token=BOT_TOKEN)
+                try:
+                    m = await client.get_messages(chat_id, ids=msg_id)
+                    if not m or not m.document:
+                        raise RuntimeError("File tidak ditemukan di pesan Telegram.")
+                    await client.download_media(m, file=raw_path)
+                finally:
+                    await client.disconnect()
+
+            asyncio.run(_dl())
+        else:
+            fi = bot.get_file(file_id)
+            data = bot.download_file(fi.file_path)
+            with open(raw_path, "wb") as f:
+                f.write(data)
+
+        with open(raw_path, "rb") as f:
+            head = f.read(8)
+        is_android = head[:8] == b"ANDROID!"
+        is_lz4 = head[:4] == b"\x04\x22\x4d\x18"
+        is_gz = head[:2] == b"\x1f\x8b"
+        if not (is_android or is_lz4 or is_gz):
+            raise RuntimeError("File bukan boot.img (ANDROID!) atau .lz4 / .gz yang valid.")
+
+        if is_lz4 or is_gz:
+            up_path = raw_path
+            up_name = "boot.img.lz4" if is_lz4 else "boot.img.gz"
+        else:
+            with open(raw_path, "rb") as fin, _gzip.open(up_path, "wb", compresslevel=6) as fout:
+                shutil.copyfileobj(fin, fout, length=1024 * 1024)
+            up_name = "boot.img.gz"
+
+        with open(up_path, "rb") as f:
+            r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": (up_name, f)}, timeout=180)
+        if r.status_code != 200:
+            raise RuntimeError(f"Upload bridge gagal (HTTP {r.status_code}). Kirim link Google Drive saja.")
+        j = r.json()
+        url = (j.get("data") or {}).get("url", "")
+        if not url:
+            raise RuntimeError("Upload bridge tidak mengembalikan URL.")
+        url = re.sub(r"^https?://tmpfiles\.org/(\d+/.+)$", r"https://tmpfiles.org/dl/\1", url)
+        return url
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def bridge_large_jar_via_telegram(chat_id: int, msg_id: int, fname: str = "services.jar") -> str:
@@ -785,12 +853,13 @@ def process_queue_once(override_quota: bool = False) -> bool:
         return False
     row = db.execute(
         "SELECT order_id, user_id, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, "
-        "COALESCE(commit_sha, ''), COALESCE(device_profile, '{}'), COALESCE(rom_family, '') "
+        "COALESCE(commit_sha, ''), COALESCE(device_profile, '{}'), COALESCE(rom_family, ''), "
+        "COALESCE(output_fmt, 'zip'), COALESCE(boot_source, '') "
         "FROM orders_v3 WHERE status='queued' ORDER BY COALESCE(priority, 0) DESC, rowid ASC LIMIT 1"
     ).fetchone()
     if not row:
         return False
-    oid, uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, commit_sha, device_profile, rom_family = row
+    oid, uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, commit_sha, device_profile, rom_family, output_fmt, boot_source = row
     if not override_quota:
         q_ok, reason, *_ = check_quota(EST_MIN_BUILD)
         if not q_ok:
@@ -812,6 +881,8 @@ def process_queue_once(override_quota: bool = False) -> bool:
         commit_sha=commit_sha,
         device_profile=device_profile,
         rom_family=rom_family,
+        output_fmt=output_fmt,
+        boot_source=boot_source,
     )
     if ok:
         record_gh_usage("build", oid, EST_MIN_BUILD)
@@ -959,8 +1030,9 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
     db.execute(
         """INSERT INTO orders_v3(
             order_id, user_id, chat_id, codename, label, rom_info, repo, branch,
-            defconfig, image, mode, brand, amount, status, priority, commit_sha, device_profile, rom_family
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            defconfig, image, mode, brand, amount, status, priority, commit_sha, device_profile, rom_family,
+            output_fmt, boot_source
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             oid,
             uid,
@@ -980,6 +1052,8 @@ def create_order_and_proceed(uid: int, chat_id: int, st: dict, username: str = "
             st.get("commit_sha") or cat_sha,
             eff_prof,
             rom_family,
+            st.get("output_fmt", "zip"),
+            st.get("boot_source", ""),
         ),
     )
     db.commit()
@@ -1031,7 +1105,8 @@ def build_main_menu(page: int = 0):
         f"• Smali Patcher: `Rp{PRICE_SMALI:,}` (Deodex) / `Rp{PRICE_SMALI_DEODEX:,}` (Auto-Deodex `.vdex`/`.zip`)\n"
         f"• Kernel / FinaSU Built-in (*AuroraX*): `Rp{PRICE_AURORA:,}`\n"
         f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
-        f"• Kernel *Samsung* (incl. opsi Odin `.tar`): `Rp{PRICE_SAMSUNG_AURORA:,}` / Custom `Rp{PRICE_SAMSUNG_CUSTOM:,}`\n"
+        f"• Kernel *Samsung* (AnyKernel3): `Rp{PRICE_SAMSUNG_AURORA:,}` / Custom `Rp{PRICE_SAMSUNG_CUSTOM:,}`\n"
+        f"• Opsi Output *Odin `.tar`* (Samsung One UI): `+Rp{PRICE_ODIN_TAR:,}`\n"
         "• Voucher Masa Aktif *Aurora Module*: _Khusus Admin Terdaftar_\n"
         f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
         "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile.\n\n"
@@ -1120,7 +1195,29 @@ def ask_kernel_version(chat_id: int, codename: str, rom_lbl: str, msg_id: int = 
 
 
 def is_samsung_state(st: dict) -> bool:
+    if (st.get("rom_type") or "").lower() == "oneui":
+        return True
     return classify_device_brand(st.get("codename", ""), st.get("label", ""), st.get("repo", "")) == "samsung"
+
+
+def ask_output_format(chat_id: int, st: dict, msg_id: int = None):
+    base = st["brand_base_amount"]
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"📦 AnyKernel3 .zip (Standar) — Rp{base:,}", callback_data="outfmt:zip"))
+    kb.add(InlineKeyboardButton(f"📲 Odin .tar Siap Flash (+Rp{PRICE_ODIN_TAR:,}) — Rp{base + PRICE_ODIN_TAR:,}", callback_data="outfmt:tar"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
+    text = (
+        f"Target: *{st['label']}*\n"
+        f"Mode: *{st['mode'].upper()}* | Brand: *{st['brand']}*\n\n"
+        "📱 *Pilih Format Output Khusus Samsung:*\n"
+        "• *AnyKernel3 `.zip`* — flash lewat TWRP / Franco Kernel Manager.\n"
+        f"• *Odin `.tar` (`+Rp{PRICE_ODIN_TAR:,}`)* — auto-repack ke `boot.img` stock Anda menjadi `.tar` siap flash di slot *AP* Odin (tetap dapat `.zip` cadangan).\n\n"
+        "_Untuk opsi Odin `.tar`, Anda akan diminta kirim `boot.img` / `boot.img.lz4` bawaan HP._"
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
 
 
 def ask_brand(chat_id: int, msg_id: int, st: dict):
@@ -1172,6 +1269,7 @@ def register_bot_commands():
             BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
             BotCommand("extract", "📦 Extract Partisi ROM"),
             BotCommand("lz4", "🗜️ Extract .lz4 → .img Samsung (Gratis)"),
+            BotCommand("totar", "📲 Bungkus .img → .tar Siap Odin (Gratis)"),
             BotCommand("cekboot", "🔍 Cek boot.img / AnyKernel3 (Gratis)"),
             BotCommand("cekstack", "🩺 Cek Konflik Modul Root (Gratis)"),
             BotCommand("paysupport", "🛟 Bantuan Pembayaran & Refund"),
@@ -1603,6 +1701,21 @@ def create_voucher_order_and_invoice(uid: int, chat_id: int, username: str, qty:
     )
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(chat_id, q, caption=caption, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.message_handler(commands=["totar"])
+def cmd_totar(msg):
+    user_state[msg.from_user.id] = {"step": "wait_totar_file"}
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+    bot.send_message(
+        msg.chat.id,
+        "📲 *Bungkus `.img` → `.tar` Siap Flash Odin (Gratis)*\n\n"
+        "Kirim file `.img` Anda (misal `boot.img`, hasil patch `folk_patched_*.img` / `apatch_patched_*.img`, `init_boot.img`, `recovery.img`, atau `vbmeta.img`).\n\n"
+        "Bot otomatis menamai partisi di dalam arsip `.tar` (format `ustar` Odin) agar langsung dikenali di slot *AP* Odin!",
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
 
 
 @bot.message_handler(commands=["voucher"])
@@ -2237,13 +2350,14 @@ def cb_admin_refund(c):
 def _requeue_build_order(oid: str, admin_chat_id: int, note: str = ""):
     row = db.execute(
         "SELECT user_id, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, "
-        "COALESCE(commit_sha, ''), COALESCE(device_profile, '{}'), COALESCE(rom_family, '') "
+        "COALESCE(commit_sha, ''), COALESCE(device_profile, '{}'), COALESCE(rom_family, ''), "
+        "COALESCE(output_fmt, 'zip'), COALESCE(boot_source, '') "
         "FROM orders_v3 WHERE order_id=?",
         (oid,),
     ).fetchone()
     if not row:
         return False, "Order tidak ditemukan."
-    uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, commit_sha, device_profile, rom_family = row
+    uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, commit_sha, device_profile, rom_family, output_fmt, boot_source = row
     ok, code = trigger_gh_build(
         oid,
         chat_id,
@@ -2258,6 +2372,8 @@ def _requeue_build_order(oid: str, admin_chat_id: int, note: str = ""):
         commit_sha=commit_sha,
         device_profile=device_profile,
         rom_family=rom_family,
+        output_fmt=output_fmt,
+        boot_source=boot_source,
     )
     if not ok:
         return False, f"Gagal trigger GitHub Actions (HTTP {code})."
@@ -3769,6 +3885,99 @@ def handle_document(msg):
         }
         return ask_smali_api(wait_m.chat.id, fsize / 1024 / 1024, wait_m.message_id)
 
+    if st and st.get("step") == "wait_totar_file":
+        if not fname.endswith(".img"):
+            return bot.reply_to(msg, "Kirim file berakhiran `.img` (contoh: `boot.img` atau `folk_patched_*.img`).", parse_mode="Markdown")
+        if doc.file_size and doc.file_size > 150 * 1024 * 1024:
+            return bot.reply_to(msg, "File `.img` terlalu besar (> 150 MB).")
+        user_state.pop(uid, None)
+        wait_m = bot.reply_to(msg, f"📲 Membungkus `{doc.file_name}` menjadi `.tar` siap Odin...", parse_mode="Markdown")
+
+        def _do_totar():
+            tmp_dir = tempfile.mkdtemp(prefix="totar_")
+            try:
+                in_path = os.path.join(tmp_dir, "input.img")
+                if doc.file_size and doc.file_size > 19 * 1024 * 1024:
+                    raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=155 * 1024 * 1024)
+                    with open(in_path, "wb") as f:
+                        f.write(raw)
+                    del raw
+                else:
+                    fi = bot.get_file(doc.file_id)
+                    raw = bot.download_file(fi.file_path)
+                    with open(in_path, "wb") as f:
+                        f.write(raw)
+                    del raw
+                low = (doc.file_name or "boot.img").lower()
+                if "init_boot" in low:
+                    arc_name = "init_boot.img"
+                elif "vendor_boot" in low:
+                    arc_name = "vendor_boot.img"
+                elif "recovery" in low:
+                    arc_name = "recovery.img"
+                elif "vbmeta" in low:
+                    arc_name = "vbmeta.img"
+                else:
+                    arc_name = "boot.img"
+                tar_name = f"AuroraX-Odin-{arc_name[:-4]}.tar"
+                tar_path = os.path.join(tmp_dir, tar_name)
+                with tarfile.open(tar_path, "w", format=tarfile.USTAR_FORMAT) as tf:
+                    tf.add(in_path, arcname=arc_name)
+                tsize = os.path.getsize(tar_path)
+                cap = (
+                    f"✅ *File `.tar` Siap Flash Odin!*\n"
+                    f"• Isi arsip: `{arc_name}` ({tsize/1024/1024:.2f} MB)\n"
+                    f"• Masukkan `{tar_name}` ke slot *AP* di Odin lalu klik *Start*."
+                )
+                if tsize > 49 * 1024 * 1024:
+                    send_large_via_telethon(msg.chat.id, tar_path, cap)
+                else:
+                    with open(tar_path, "rb") as f:
+                        bot.send_document(msg.chat.id, f, caption=cap, parse_mode="Markdown", visible_file_name=tar_name)
+                try:
+                    bot.delete_message(wait_m.chat.id, wait_m.message_id)
+                except Exception:
+                    pass
+            except Exception as e:
+                bot.edit_message_text(f"Gagal membuat `.tar`: `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        threading.Thread(target=_do_totar, daemon=True).start()
+        return
+
+    if st and st.get("step") == "wait_odin_boot":
+        if not fname.endswith((".img", ".lz4", ".gz")):
+            return bot.reply_to(
+                msg,
+                "Kirim file `boot.img`, `boot.img.lz4`, atau `boot.img.gz` bawaan HP (atau kirim link Google Drive publik).",
+                parse_mode="Markdown",
+            )
+        wait_m = bot.reply_to(msg, "📲 Memeriksa & menyiapkan `boot.img` stock untuk auto-repack Odin `.tar`...", parse_mode="Markdown")
+
+        def _do_bridge_boot():
+            try:
+                url = bridge_boot_to_tmpfiles(msg.chat.id, msg.message_id, doc.file_id, doc.file_size or 0, doc.file_name or "boot.img")
+                cur_st = user_state.get(uid)
+                if not cur_st or cur_st.get("step") != "wait_odin_boot":
+                    return
+                cur_st["output_fmt"] = "tar"
+                cur_st["boot_source"] = url
+                cur_st["base_amount"] = cur_st.get("brand_base_amount", cur_st.get("base_amount", PRICE_SAMSUNG_AURORA)) + PRICE_ODIN_TAR
+                cur_st["step"] = "pick_prio"
+                bot.edit_message_text("✅ `boot.img` stock valid & siap untuk auto-repack Odin `.tar`!", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+                ask_priority(msg.chat.id, cur_st)
+            except Exception as e:
+                bot.edit_message_text(
+                    f"❌ Gagal memproses `boot.img`: `{e}`\n\nCoba kirim ulang file `boot.img` / `boot.img.lz4` yang valid, atau kirim link Google Drive publik.",
+                    wait_m.chat.id,
+                    wait_m.message_id,
+                    parse_mode="Markdown",
+                )
+
+        threading.Thread(target=_do_bridge_boot, daemon=True).start()
+        return
+
     if fname.endswith((".tar", ".tar.md5")):
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton("🗜️ Siap Kirim File .lz4", callback_data="tool:extractlz4"))
@@ -4247,16 +4456,59 @@ def pick_brand_cb(c):
     is_sam = is_samsung_state(st)
     if choice == "aurora":
         st["brand"] = "AuroraX"
-        st["base_amount"] = PRICE_SAMSUNG_AURORA if is_sam else PRICE_AURORA
-        st["step"] = "pick_prio"
-        ask_priority(c.message.chat.id, st, c.message.message_id)
+        base = PRICE_SAMSUNG_AURORA if is_sam else PRICE_AURORA
+        st["brand_base_amount"] = base
+        st["base_amount"] = base
+        st["output_fmt"] = "zip"
+        st["boot_source"] = ""
+        if is_sam:
+            st["step"] = "pick_outfmt"
+            ask_output_format(c.message.chat.id, st, c.message.message_id)
+        else:
+            st["step"] = "pick_prio"
+            ask_priority(c.message.chat.id, st, c.message.message_id)
     elif choice == "custom":
-        st["base_amount"] = PRICE_SAMSUNG_CUSTOM if is_sam else PRICE_CUSTOM_BRAND
+        base = PRICE_SAMSUNG_CUSTOM if is_sam else PRICE_CUSTOM_BRAND
+        st["brand_base_amount"] = base
+        st["base_amount"] = base
         st["step"] = "custom_brand_input"
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
         bot.edit_message_text(
             "Ketik *nama brand* yang diinginkan (2-24 karakter: huruf, angka, `-`, `_`, `.`).\nContoh: `MyKernel` atau `VortexX`",
+            c.message.chat.id,
+            c.message.message_id,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("outfmt:"))
+def pick_outfmt_cb(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") not in ("pick_outfmt", "wait_odin_boot"):
+        return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
+    fmt = c.data.split(":")[1]
+    base = st.get("brand_base_amount", st.get("base_amount", PRICE_SAMSUNG_AURORA))
+    if fmt == "zip":
+        st["output_fmt"] = "zip"
+        st["boot_source"] = ""
+        st["base_amount"] = base
+        st["step"] = "pick_prio"
+        bot.answer_callback_query(c.id)
+        ask_priority(c.message.chat.id, st, c.message.message_id)
+    elif fmt == "tar":
+        st["output_fmt"] = "tar"
+        st["step"] = "wait_odin_boot"
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("📦 Ganti ke AnyKernel3 .zip Saja", callback_data="outfmt:zip"))
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
+        bot.answer_callback_query(c.id)
+        bot.edit_message_text(
+            f"📲 *Opsi Output Odin `.tar` (+Rp{PRICE_ODIN_TAR:,})*\n\n"
+            "Kirim file *`boot.img`* atau *`boot.img.lz4`* bawaan (stock) HP Samsung Anda ke chat ini (upload langsung hingga 150 MB, atau kirim link Google Drive / HTTPS publik).\n\n"
+            "_Catatan: File ini dipakai untuk auto-repack kernel hasil compile agar ramdisk & DTB 100% cocok dengan One UI HP Anda._",
             c.message.chat.id,
             c.message.message_id,
             parse_mode="Markdown",
@@ -4595,6 +4847,31 @@ def handle_text(msg):
         if not SAFE_BRAND.match(txt):
             return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
         st["brand"] = txt
+        if is_samsung_state(st):
+            st["step"] = "pick_outfmt"
+            return ask_output_format(msg.chat.id, st)
+        st["output_fmt"] = "zip"
+        st["boot_source"] = ""
+        st["step"] = "pick_prio"
+        return ask_priority(msg.chat.id, st)
+
+    if step == "wait_odin_boot":
+        url = txt
+        gm = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?.*id=)([A-Za-z0-9_-]{15,})", url)
+        if gm:
+            url = f"https://drive.usercontent.google.com/download?id={gm.group(1)}&export=download&confirm=t"
+        tm = re.match(r"https?://tmpfiles\.org/(\d+/.+)", url)
+        if tm:
+            url = f"https://tmpfiles.org/dl/{tm.group(1)}"
+        if not is_safe_public_url(url):
+            return bot.reply_to(
+                msg,
+                "Kirim file `boot.img` / `boot.img.lz4` langsung sebagai dokumen, atau kirim link HTTP/HTTPS publik (Google Drive / tmpfiles.org) yang valid.",
+                parse_mode="Markdown",
+            )
+        st["output_fmt"] = "tar"
+        st["boot_source"] = url
+        st["base_amount"] = st.get("brand_base_amount", st.get("base_amount", PRICE_SAMSUNG_AURORA)) + PRICE_ODIN_TAR
         st["step"] = "pick_prio"
         return ask_priority(msg.chat.id, st)
 
