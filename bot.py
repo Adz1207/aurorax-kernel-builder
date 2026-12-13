@@ -2856,6 +2856,35 @@ def cmd_updatebot(msg):
     dst_root = os.path.dirname(os.path.abspath(__file__))
     tmp_dir = tempfile.mkdtemp(prefix="aurorax_upd_")
     try:
+        prev_sha = get_setting("bot_commit_sha", "").strip()
+        latest_sha = ""
+        changelog_lines = []
+        changed_files = []
+        try:
+            commits = gh_get(f"/repos/{GH_REPO}/commits", sha="main", per_page=6) or []
+            if isinstance(commits, list) and commits:
+                latest_sha = (commits[0].get("sha") or "").strip()
+                new_commits = []
+                if prev_sha:
+                    for cm in commits:
+                        if (cm.get("sha") or "").startswith(prev_sha):
+                            break
+                        new_commits.append(cm)
+                show_list = new_commits if new_commits else commits[:3]
+                for cm in show_list[:5]:
+                    csha = (cm.get("sha") or "")[:7]
+                    cmsg = ((cm.get("commit") or {}).get("message") or "").splitlines()[0].strip()
+                    cmsg = cmsg.replace("`", "'")[:110]
+                    changelog_lines.append(f"• `{csha}` — {cmsg}")
+                if prev_sha and latest_sha and prev_sha != latest_sha:
+                    cmp_j = gh_get(f"/repos/{GH_REPO}/compare/{prev_sha}...{latest_sha}") or {}
+                    changed_files = [f.get("filename", "") for f in (cmp_j.get("files") or []) if f.get("filename")]
+                elif latest_sha:
+                    det = gh_get(f"/repos/{GH_REPO}/commits/{latest_sha}") or {}
+                    changed_files = [f.get("filename", "") for f in (det.get("files") or []) if f.get("filename")]
+        except Exception:
+            pass
+
         r = requests.get(
             url,
             headers={
@@ -2896,12 +2925,33 @@ def cmd_updatebot(msg):
             bot_bytes = f.read()
         h = hashlib.sha256(bot_bytes).hexdigest()[:8]
         os.replace(bot_tmp, os.path.join(dst_root, "bot.py"))
-        bot.edit_message_text(
-            f"✅ Update terverifikasi (`{len(extracted)}` file: `bot.py` `{h}` + modul `aurorax/`)! Bot restart otomatis dalam 5 detik...",
-            wait_m.chat.id,
-            wait_m.message_id,
-            parse_mode="Markdown",
+        if latest_sha:
+            set_setting("bot_commit_sha", latest_sha)
+
+        if prev_sha and latest_sha and prev_sha != latest_sha:
+            ver_line = f"`{prev_sha[:7]}` → `{latest_sha[:7]}`"
+        elif latest_sha:
+            ver_line = f"`{latest_sha[:7]}`" + (" _(sudah versi terbaru)_" if prev_sha == latest_sha else "")
+        else:
+            ver_line = f"`{h}`"
+        detail_block = "\n".join(changelog_lines) if changelog_lines else "• _(detail commit tidak tersedia)_"
+        files_line = ""
+        if changed_files:
+            f_disp = ", ".join(f"`{fn}`" for fn in changed_files[:6])
+            if len(changed_files) > 6:
+                f_disp += f" (+{len(changed_files) - 6} lainnya)"
+            files_line = f"\n📁 *File berubah:* {f_disp}"
+        report = (
+            f"✅ *Update Bot Terverifikasi!*\n\n"
+            f"🔖 *Versi Commit:* {ver_line}\n"
+            f"📦 *Terpasang:* `{len(extracted)}` file (`bot.py` `{h}` + modul `aurorax/`){files_line}\n\n"
+            f"📝 *Detail Pembaruan:*\n{detail_block}\n\n"
+            "🔄 Bot restart otomatis dalam ±3 detik..."
         )
+        try:
+            bot.edit_message_text(report, wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+        except Exception:
+            bot.edit_message_text(report.replace("`", "").replace("*", "").replace("_", ""), wait_m.chat.id, wait_m.message_id)
     except Exception as e:
         return bot.edit_message_text(f"Update dibatalkan (cek sintaks/unduhan gagal): `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
     finally:
