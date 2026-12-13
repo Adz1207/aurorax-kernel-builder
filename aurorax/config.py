@@ -39,11 +39,30 @@ PRICE_SMALI_DEODEX = 20000
 PRICE_PRIORITY = 10000
 PRICE_ODIN_TAR = 3000
 WALLET_DISCOUNT = 2000
+COIN_IDR_RATE = 10000
 PRICE_VOUCHER_USER = 85000
 PRICE_VOUCHER_ADMIN_RETAIL = 70000
 PRICE_VOUCHER_ADMIN_BULK = 65000
 PRICE_VOUCHER_ADMIN_25 = 1500000
 STARS_IDR_RATE = int(os.environ.get("STARS_IDR_RATE", "200"))
+
+
+def idr_to_coin(amount_idr: int, strip_unique: bool = False) -> float:
+    """Konversi nominal IDR ke Coin (1 Coin = Rp10.000)."""
+    base = (amount_idr // 1000) * 1000 if (strip_unique and amount_idr >= 1000) else amount_idr
+    return base / COIN_IDR_RATE
+
+
+def fmt_coin(amount_idr: int, strip_unique: bool = False) -> str:
+    """Format nominal IDR menjadi tampilan Coin rapi tanpa trailing .0 (misal 1.5 Coin, 7 Coin, 0.2 Coin)."""
+    val = idr_to_coin(amount_idr, strip_unique=strip_unique)
+    s = f"{val:,.2f}".rstrip("0").rstrip(".")
+    return f"{s} Coin"
+
+
+def fmt_coin_idr(amount_idr: int, strip_unique: bool = False) -> str:
+    """Format gabungan Coin + IDR (misal 1.5 Coin (Rp15,000))."""
+    return f"{fmt_coin(amount_idr, strip_unique=strip_unique)} (Rp{amount_idr:,})"
 
 
 def calc_voucher_price(qty: int, is_admin: bool) -> tuple[int, int, str]:

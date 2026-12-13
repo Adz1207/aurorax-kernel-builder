@@ -82,6 +82,9 @@ from aurorax.config import (  # noqa: E402
     PRICE_PRIORITY,
     PRICE_ODIN_TAR,
     WALLET_DISCOUNT,
+    COIN_IDR_RATE,
+    fmt_coin,
+    fmt_coin_idr,
     PRICE_VOUCHER_USER,
     PRICE_VOUCHER_ADMIN_RETAIL,
     PRICE_VOUCHER_ADMIN_BULK,
@@ -369,7 +372,7 @@ def reward_referrer(user_id: int, paid_amount: int):
         try:
             bot.send_message(
                 ref_id,
-                f"🎉 Bonus Referral *+Rp{bonus:,}* masuk ke saldo Anda dari transaksi teman yang Anda undang!",
+                f"🎉 Bonus Referral *+{fmt_coin(bonus)}* masuk ke saldo Anda dari transaksi teman yang Anda undang!",
                 parse_mode="Markdown",
             )
         except Exception:
@@ -948,7 +951,7 @@ def send_qris_for_order(oid: str, username: str = ""):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:build:{oid}"))
     if bal >= w_amt:
-        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:build:{oid}"))
+        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → {fmt_coin(w_amt)} | Saldo {fmt_coin(bal)})", callback_data=f"paybal:build:{oid}"))
     prio_txt = "⚡ Fast Track" if prio else "Reguler"
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(
@@ -959,8 +962,8 @@ def send_qris_for_order(oid: str, username: str = ""):
                 f"Device: {label}\n"
                 f"Mode: *{mode.upper()}* | Jalur: *{prio_txt}*\n"
                 f"Brand: *{brand}*\n"
-                f"Total QRIS (kode unik): *Rp{amt:,}*\n"
-                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n"
+                f"Total: *{fmt_coin(amt, strip_unique=True)}* (Transfer QRIS: *Rp{amt:,}*)\n"
+                f"Total Coin Wallet: *{fmt_coin(w_amt)}* _(hemat {fmt_coin(max(0, ((amt // 1000) * 1000) - w_amt))} | Saldo: {fmt_coin(bal)})_\n"
                 f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
                 "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer (atau klik *Bayar Stars / Saldo*).\n"
                 "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile."
@@ -1094,28 +1097,28 @@ def build_main_menu(page: int = 0):
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
     kb.add(InlineKeyboardButton("🎟️ Beli Voucher Masa Aktif Aurora Module", callback_data="tool:voucher"))
-    kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
-    kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - Rp{PRICE_SMALI:,}", callback_data="tool:smali"))
-    kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
+    kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU) - {fmt_coin(PRICE_AURORA)}", callback_data="tool:gkifinasu"))
+    kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - {fmt_coin(PRICE_SMALI)}", callback_data="tool:smali"))
+    kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - {fmt_coin(PRICE_EXTRACT)}", callback_data="tool:extract"))
     kb.add(InlineKeyboardButton("🌐 Modifikasi TCP Congestion (AnyKernel / Recompile)", callback_data="tool:tcptweak"))
     kb.row(
         InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
         InlineKeyboardButton("👤 Profil & Referral", callback_data="tool:profile"),
     )
-    kb.add(InlineKeyboardButton("💰 Top-Up Saldo Wallet", callback_data="tool:wallet"))
+    kb.add(InlineKeyboardButton("🪙 Top-Up Coin Wallet", callback_data="tool:wallet"))
 
     text = (
         "⚡ *AuroraX Kernel Builder*\n"
         "_Kernel (< 5.10 & GKI > 5.10 FinaSU Built-in), Smali Patcher & Extract ROM_\n\n"
-        "💰 *Daftar Harga:*\n"
-        f"• Extract Partisi ROM `.zip`: `Rp{PRICE_EXTRACT:,}`\n"
-        f"• Smali Patcher: `Rp{PRICE_SMALI:,}` (Deodex) / `Rp{PRICE_SMALI_DEODEX:,}` (Auto-Deodex `.vdex`/`.zip`)\n"
-        f"• Kernel / FinaSU Built-in (*AuroraX*): `Rp{PRICE_AURORA:,}`\n"
-        f"• Kernel / FinaSU Built-in (*Custom Brand*): `Rp{PRICE_CUSTOM_BRAND:,}`\n"
-        f"• Kernel *Samsung* (AnyKernel3): `Rp{PRICE_SAMSUNG_AURORA:,}` / Custom `Rp{PRICE_SAMSUNG_CUSTOM:,}`\n"
-        f"• Opsi Output *Odin `.tar`* (Samsung One UI): `+Rp{PRICE_ODIN_TAR:,}`\n"
+        f"🪙 *Daftar Harga (1 Coin = Rp{COIN_IDR_RATE:,}):*\n"
+        f"• Extract Partisi ROM `.zip`: `{fmt_coin(PRICE_EXTRACT)}`\n"
+        f"• Smali Patcher: `{fmt_coin(PRICE_SMALI)}` (Deodex) / `{fmt_coin(PRICE_SMALI_DEODEX)}` (Auto-Deodex `.vdex`/`.zip`)\n"
+        f"• Kernel / FinaSU Built-in (*AuroraX*): `{fmt_coin(PRICE_AURORA)}`\n"
+        f"• Kernel / FinaSU Built-in (*Custom Brand*): `{fmt_coin(PRICE_CUSTOM_BRAND)}`\n"
+        f"• Kernel *Samsung* (AnyKernel3): `{fmt_coin(PRICE_SAMSUNG_AURORA)}` / Custom `{fmt_coin(PRICE_SAMSUNG_CUSTOM)}`\n"
+        f"• Opsi Output *Odin `.tar`* (Samsung One UI): `+{fmt_coin(PRICE_ODIN_TAR)}`\n"
         "• Voucher Masa Aktif *Aurora Module*: _Khusus Admin Terdaftar_\n"
-        f"• Opsi Fast Track Antrean: `+Rp{PRICE_PRIORITY:,}`\n\n"
+        f"• Opsi Fast Track Antrean: `+{fmt_coin(PRICE_PRIORITY)}`\n\n"
         "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile.\n\n"
         "📱 *Pilih Merk HP (Kernel < 5.10)* atau pilih layanan di bawah:"
     )
@@ -1239,15 +1242,15 @@ def ask_tcp_algo(chat_id: int, st: dict, msg_id: int = None):
 def ask_output_format(chat_id: int, st: dict, msg_id: int = None):
     base = st["brand_base_amount"]
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"📦 AnyKernel3 .zip (Standar) — Rp{base:,}", callback_data="outfmt:zip"))
-    kb.add(InlineKeyboardButton(f"📲 Odin .tar Siap Flash (+Rp{PRICE_ODIN_TAR:,}) — Rp{base + PRICE_ODIN_TAR:,}", callback_data="outfmt:tar"))
+    kb.add(InlineKeyboardButton(f"📦 AnyKernel3 .zip (Standar) — {fmt_coin(base)}", callback_data="outfmt:zip"))
+    kb.add(InlineKeyboardButton(f"📲 Odin .tar Siap Flash (+{fmt_coin(PRICE_ODIN_TAR)}) — {fmt_coin(base + PRICE_ODIN_TAR)}", callback_data="outfmt:tar"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
     text = (
         f"Target: *{st['label']}*\n"
         f"Mode: *{st['mode'].upper()}* | Brand: *{st['brand']}*\n\n"
         "📱 *Pilih Format Output Khusus Samsung:*\n"
         "• *AnyKernel3 `.zip`* — flash lewat TWRP / Franco Kernel Manager.\n"
-        f"• *Odin `.tar` (`+Rp{PRICE_ODIN_TAR:,}`)* — auto-repack ke `boot.img` stock Anda menjadi `.tar` siap flash di slot *AP* Odin (tetap dapat `.zip` cadangan).\n\n"
+        f"• *Odin `.tar` (`+{fmt_coin(PRICE_ODIN_TAR)}`)* — auto-repack ke `boot.img` stock Anda menjadi `.tar` siap flash di slot *AP* Odin (tetap dapat `.zip` cadangan).\n\n"
         "_Untuk opsi Odin `.tar`, Anda akan diminta kirim `boot.img` / `boot.img.lz4` bawaan HP._"
     )
     if msg_id:
@@ -1261,8 +1264,8 @@ def ask_brand(chat_id: int, msg_id: int, st: dict):
     p_aur = PRICE_SAMSUNG_AURORA if is_sam else PRICE_AURORA
     p_cus = PRICE_SAMSUNG_CUSTOM if is_sam else PRICE_CUSTOM_BRAND
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"Pakai Brand AuroraX - Rp{p_aur:,}", callback_data="brand:aurora"))
-    kb.add(InlineKeyboardButton(f"Custom Brand (Nama Sendiri) - Rp{p_cus:,}", callback_data="brand:custom"))
+    kb.add(InlineKeyboardButton(f"Pakai Brand AuroraX - {fmt_coin(p_aur)}", callback_data="brand:aurora"))
+    kb.add(InlineKeyboardButton(f"Custom Brand (Nama Sendiri) - {fmt_coin(p_cus)}", callback_data="brand:custom"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:mode"))
     sam_note = "\n_Khusus Samsung: sudah termasuk bantuan rakit boot.img / .tar Odin jika diperlukan._" if is_sam else ""
     bot.edit_message_text(
@@ -1277,8 +1280,8 @@ def ask_brand(chat_id: int, msg_id: int, st: dict):
 def ask_priority(chat_id: int, st: dict, msg_id: int = None):
     base = st["base_amount"]
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"🐢 Antrean Reguler - Rp{base:,}", callback_data="prio:0"))
-    kb.add(InlineKeyboardButton(f"⚡ Fast Track (Prioritas #1) - Rp{base + PRICE_PRIORITY:,}", callback_data="prio:1"))
+    kb.add(InlineKeyboardButton(f"🐢 Antrean Reguler - {fmt_coin(base)}", callback_data="prio:0"))
+    kb.add(InlineKeyboardButton(f"⚡ Fast Track (Prioritas #1) - {fmt_coin(base + PRICE_PRIORITY)}", callback_data="prio:1"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
     text = f"Target: *{st['label']}*\nMode: *{st['mode'].upper()}* | Brand: *{st['brand']}*\n\nPilih jalur antrean build:"
     if msg_id:
@@ -1476,11 +1479,11 @@ def build_profile_view(user) -> tuple[str, InlineKeyboardMarkup]:
     text = (
         "👤 *Profil & Program Referral*\n\n"
         f"• Akun: `{uname}` (`{uid}`)\n"
-        f"• Saldo Wallet Aktif: *Rp{bal:,}*\n"
+        f"• Saldo Wallet Aktif: *🪙 {fmt_coin(bal)}*\n"
         f"• Diundang oleh: {upline_txt}\n\n"
         f"🤝 *Statistik Referral (Komisi {REFERRAL_PCT}%):*\n"
         f"• Teman Diundang: *{ref_count} orang*\n"
-        f"• Total Komisi Masuk: *Rp{ref_earned:,}*\n"
+        f"• Total Komisi Masuk: *🪙 {fmt_coin(ref_earned)}*\n"
         f"• Link Referral Anda:\n`{ref_link}`\n"
         "_Catatan: Saldo & komisi hanya dapat digunakan (otomatis 24/7) untuk seluruh layanan di bot ini dan tidak dapat diuangkan._\n\n"
         "📦 *Total Riwayat Order Anda:*\n"
@@ -1511,15 +1514,20 @@ def cb_wallet(c):
     ref_link = f"https://t.me/{me}?start=ref_{uid}"
     kb = InlineKeyboardMarkup()
     kb.row(
-        InlineKeyboardButton("Top-Up Rp25.000", callback_data="topup:25000"),
-        InlineKeyboardButton("Top-Up Rp50.000", callback_data="topup:50000"),
+        InlineKeyboardButton("🪙 1 Coin (Rp10.000)", callback_data="topup:10000"),
+        InlineKeyboardButton("🪙 2.5 Coin (Rp25.000)", callback_data="topup:25000"),
     )
-    kb.add(InlineKeyboardButton("Top-Up Rp100.000", callback_data="topup:100000"))
+    kb.row(
+        InlineKeyboardButton("🪙 5 Coin (Rp50.000)", callback_data="topup:50000"),
+        InlineKeyboardButton("🪙 10 Coin (Rp100.000)", callback_data="topup:100000"),
+    )
+    kb.add(InlineKeyboardButton("🪙 25 Coin (Rp250.000)", callback_data="topup:250000"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.edit_message_text(
-        f"💰 *Saldo & Program Referral*\n\n"
-        f"• Saldo Anda saat ini: *Rp{bal:,}*\n"
-        f"• Pembayaran pakai saldo berjalan *otomatis 24/7* + *DISKON Rp{WALLET_DISCOUNT:,}* & bebas kode unik untuk layanan Kernel/FinaSU/Smali!\n\n"
+        f"🪙 *Saldo Coin & Program Referral*\n"
+        f"_Kurs: 1 Coin = Rp{COIN_IDR_RATE:,}_\n\n"
+        f"• Saldo Anda saat ini: *🪙 {fmt_coin(bal)}*\n"
+        f"• Pembayaran pakai Coin Wallet berjalan *otomatis 24/7* + *DISKON {fmt_coin(WALLET_DISCOUNT)}* & bebas kode unik untuk layanan Kernel/FinaSU/Smali!\n\n"
         f"🤝 *Komisi Referral {REFERRAL_PCT}%:*\n"
         f"Bagikan link Anda di bawah; setiap teman Top-Up/Order, Anda otomatis dapat saldo *{REFERRAL_PCT}%*!\n"
         f"`{ref_link}`",
@@ -1534,22 +1542,23 @@ def cb_wallet(c):
 def cb_topup(c):
     uid = c.from_user.id
     base_amt = int(c.data.split(":")[1])
-    if base_amt not in (25000, 50000, 100000):
+    if base_amt not in (10000, 25000, 50000, 100000, 250000):
         return
     amt = with_unique_code(base_amt)
     tid = f"TP{int(time.time()) % 100000}"
     db.execute("INSERT INTO topups VALUES (?,?,?,?,?)", (tid, uid, c.message.chat.id, amt, "waiting_payment"))
     db.commit()
     user_state[uid] = {"step": "wait_topup_proof", "topup_id": tid}
-    bot.answer_callback_query(c.id, "Membuat tagihan Top-Up...")
+    bot.answer_callback_query(c.id, "Membuat tagihan Top-Up Coin...")
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(
             c.message.chat.id,
             q,
             caption=(
-                f"Top-Up Saldo *#{tid}*\n"
-                f"Total Bayar (termasuk kode unik): *Rp{amt:,}*\n"
-                "_(Seluruh nominal termasuk kode unik akan masuk ke saldo Anda)_\n\n"
+                f"🪙 *Top-Up Coin Wallet #{tid}*\n"
+                f"• Paket: *{fmt_coin(base_amt)}*\n"
+                f"• Total Transfer QRIS (kode unik): *Rp{amt:,}*\n"
+                "_(Seluruh nominal termasuk kode unik akan dikonversi masuk ke saldo Coin Anda)_\n\n"
                 "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer."
             ),
             parse_mode="Markdown",
@@ -1576,14 +1585,14 @@ def topup_admin_cb(c):
     reward_referrer(uid, amt)
     nominal = (amt // 1000) * 1000 if amt >= 1000 else amt
     post_channel_testi(
-        "💳 TOP-UP SALDO WALLET BERHASIL!",
+        "🪙 TOP-UP COIN WALLET BERHASIL!",
         tid,
         uid,
-        f"Top-Up Wallet (`Rp{nominal:,}`)",
-        "Saldo otomatis masuk & siap dipakai (Diskon Rp2.000/order) ⚡",
+        f"Top-Up Wallet (`{fmt_coin(nominal)}`)",
+        f"Coin otomatis masuk & siap dipakai (Diskon {fmt_coin(WALLET_DISCOUNT)}/order) ⚡",
     )
-    bot.send_message(chat_id, f"✅ Top-Up *#{tid}* sebesar *Rp{amt:,}* berhasil! Saldo Anda sekarang: *Rp{get_balance(uid):,}*.", parse_mode="Markdown")
-    bot.edit_message_caption(f"Top-Up #{tid} APPROVED (+Rp{amt:,}).", c.message.chat.id, c.message.message_id)
+    bot.send_message(chat_id, f"✅ Top-Up *#{tid}* sebesar *🪙 {fmt_coin(amt)}* (`Rp{amt:,}`) berhasil! Saldo Anda sekarang: *🪙 {fmt_coin(get_balance(uid))}*.", parse_mode="Markdown")
+    bot.edit_message_caption(f"Top-Up #{tid} APPROVED (+{fmt_coin(amt)} / Rp{amt:,}).", c.message.chat.id, c.message.message_id)
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "tool:gkibrand")
@@ -1592,7 +1601,7 @@ def cb_gkibrand(c):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.edit_message_text(
-        f"🏷️ *Generator Modul Custom Brand GKI* (`Rp{PRICE_GKI_BRAND:,}`)\n"
+        f"🏷️ *Generator Modul Custom Brand GKI* (`{fmt_coin(PRICE_GKI_BRAND)}`)\n"
         "_Aman 100% untuk GKI 5.10–6.12 LKM (tanpa edit boot.img)._\n\n"
         "Ketik *nama brand* yang diinginkan (2-24 karakter: huruf, angka, `-`, `_`, `.`):",
         c.message.chat.id,
@@ -1626,28 +1635,28 @@ def build_voucher_menu(username: str) -> tuple[str, InlineKeyboardMarkup]:
     kb = InlineKeyboardMarkup()
     if is_vadm:
         kb.row(
-            InlineKeyboardButton(f"1 Voucher (Rp{PRICE_VOUCHER_ADMIN_RETAIL // 1000}k)", callback_data="vbuy:1"),
-            InlineKeyboardButton(f"2 Voucher (Rp{(PRICE_VOUCHER_ADMIN_RETAIL * 2) // 1000}k)", callback_data="vbuy:2"),
+            InlineKeyboardButton(f"1 Voucher ({fmt_coin(PRICE_VOUCHER_ADMIN_RETAIL)})", callback_data="vbuy:1"),
+            InlineKeyboardButton(f"2 Voucher ({fmt_coin(PRICE_VOUCHER_ADMIN_RETAIL * 2)})", callback_data="vbuy:2"),
         )
         kb.row(
-            InlineKeyboardButton(f"5 Voucher (Rp{(PRICE_VOUCHER_ADMIN_BULK * 5) // 1000}k)", callback_data="vbuy:5"),
-            InlineKeyboardButton(f"10 Voucher (Rp{(PRICE_VOUCHER_ADMIN_BULK * 10) // 1000}k)", callback_data="vbuy:10"),
+            InlineKeyboardButton(f"5 Voucher ({fmt_coin(PRICE_VOUCHER_ADMIN_BULK * 5)})", callback_data="vbuy:5"),
+            InlineKeyboardButton(f"10 Voucher ({fmt_coin(PRICE_VOUCHER_ADMIN_BULK * 10)})", callback_data="vbuy:10"),
         )
         kb.row(
-            InlineKeyboardButton(f"15 Voucher (Rp{(PRICE_VOUCHER_ADMIN_BULK * 15) // 1000}k)", callback_data="vbuy:15"),
-            InlineKeyboardButton(f"20 Voucher (Rp{(PRICE_VOUCHER_ADMIN_BULK * 20) // 1000}k)", callback_data="vbuy:20"),
+            InlineKeyboardButton(f"15 Voucher ({fmt_coin(PRICE_VOUCHER_ADMIN_BULK * 15)})", callback_data="vbuy:15"),
+            InlineKeyboardButton(f"20 Voucher ({fmt_coin(PRICE_VOUCHER_ADMIN_BULK * 20)})", callback_data="vbuy:20"),
         )
-        kb.add(InlineKeyboardButton(f"🔥 Paket 25 Voucher — Rp{PRICE_VOUCHER_ADMIN_25:,}", callback_data="vbuy:25"))
+        kb.add(InlineKeyboardButton(f"🔥 Paket 25 Voucher — {fmt_coin(PRICE_VOUCHER_ADMIN_25)}", callback_data="vbuy:25"))
         kb.add(InlineKeyboardButton("✏️ Input Jumlah Custom (1–24)", callback_data="vbuy:custom"))
         kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
         uname_disp = f"`@{(username or '').lstrip('@')}`"
         text = (
             "🎟️ *Voucher Masa Aktif Aurora Module*\n"
             f"👑 *Status Akun:* Admin Terdaftar ({uname_disp})\n\n"
-            "💰 *Daftar Harga Khusus Admin:*\n"
-            f"• Ecer (1–4 voucher): `Rp{PRICE_VOUCHER_ADMIN_RETAIL:,}` / voucher\n"
-            f"• Paket 5–24 voucher: `Rp{PRICE_VOUCHER_ADMIN_BULK:,}` / voucher\n"
-            f"• Paket 25 voucher: `Rp{PRICE_VOUCHER_ADMIN_25:,}` (`Rp{PRICE_VOUCHER_ADMIN_25 // 25:,}` / voucher)\n\n"
+            f"🪙 *Daftar Harga Khusus Admin (1 Coin = Rp{COIN_IDR_RATE:,}):*\n"
+            f"• Ecer (1–4 voucher): `{fmt_coin(PRICE_VOUCHER_ADMIN_RETAIL)}` / voucher\n"
+            f"• Paket 5–24 voucher: `{fmt_coin(PRICE_VOUCHER_ADMIN_BULK)}` / voucher\n"
+            f"• Paket 25 voucher: `{fmt_coin(PRICE_VOUCHER_ADMIN_25)}` (`{fmt_coin(PRICE_VOUCHER_ADMIN_25 // 25)}` / voucher)\n\n"
             "Pilih paket atau jumlah voucher di bawah:"
         )
     else:
@@ -1724,15 +1733,15 @@ def create_voucher_order_and_invoice(uid: int, chat_id: int, username: str, qty:
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:voucher:{oid}"))
     if bal >= base_total:
-        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{base_total:,})", callback_data=f"paybal:voucher:{oid}"))
+        kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Coin ({fmt_coin(base_total)})", callback_data=f"paybal:voucher:{oid}"))
     kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Voucher", callback_data="tool:voucher"))
     role_line = f"Status: *👑 Admin* (`{tier_lbl}`)\n" if is_vadm else ""
     caption = (
         f"🎟️ *Invoice Voucher Masa Aktif Aurora Module — #{oid}*\n\n"
         f"{role_line}"
-        f"• Jumlah: *{qty} Voucher* (`Rp{unit_price:,}` / voucher)\n"
-        f"• Total Saldo Wallet: *Rp{base_total:,}* (Saldo Anda: `Rp{bal:,}`)\n"
-        f"• Total QRIS (kode unik): *Rp{qris_amt:,}*\n"
+        f"• Jumlah: *{qty} Voucher* (`{fmt_coin(unit_price)}` / voucher)\n"
+        f"• Total Coin Wallet: *{fmt_coin(base_total)}* (Saldo Anda: `{fmt_coin(bal)}`)\n"
+        f"• Total Transfer QRIS (kode unik): *Rp{qris_amt:,}*\n"
         f"• Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
         "⚠️ Jika transfer QRIS, *HARUS persis sampai 3 digit terakhir*, lalu kirim foto bukti transfer ke chat ini (atau klik *Bayar Stars / Saldo*)."
     )
@@ -1910,9 +1919,9 @@ def cb_voucher_buy(c):
         kb.add(InlineKeyboardButton("⬅️ Batal", callback_data="tool:voucher"))
         prompt = (
             "✏️ *Input Jumlah Voucher (Admin)*\n\n"
-            f"• 1–4 voucher: `Rp{PRICE_VOUCHER_ADMIN_RETAIL:,}` / voucher\n"
-            f"• 5–24 voucher: `Rp{PRICE_VOUCHER_ADMIN_BULK:,}` / voucher\n"
-            f"• 25 voucher: `Rp{PRICE_VOUCHER_ADMIN_25:,}`\n\n"
+            f"• 1–4 voucher: `{fmt_coin(PRICE_VOUCHER_ADMIN_RETAIL)}` / voucher\n"
+            f"• 5–24 voucher: `{fmt_coin(PRICE_VOUCHER_ADMIN_BULK)}` / voucher\n"
+            f"• 25 voucher: `{fmt_coin(PRICE_VOUCHER_ADMIN_25)}`\n\n"
             "Ketik angka jumlah voucher yang ingin dibeli (contoh: `3` atau `12`):"
         )
         bot.answer_callback_query(c.id)
@@ -2232,12 +2241,12 @@ def pay_with_balance(c):
             return bot.answer_callback_query(c.id, err_pay)
         user_state.pop(uid, None)
         _, state = enqueue_build(oid)
-        bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
+        bot.answer_callback_query(c.id, f"Dibayar pakai saldo ({fmt_coin(w_amt)})!")
         if state == "quota_hold":
-            bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.", parse_mode="Markdown")
+            bot.send_message(chat_id, f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.", parse_mode="Markdown")
         elif state.startswith("queued:"):
-            bot.send_message(chat_id, f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
-        bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Order #{oid} (Rp{w_amt:,}) dari User {uid} → status: {state}.")
+            bot.send_message(chat_id, f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order *#{oid}* masuk antrean #{state.split(':')[1]}.", parse_mode="Markdown")
+        bot.send_message(ADMIN_ID, f"[BAYAR COIN] Order #{oid} ({fmt_coin(w_amt)} / Rp{w_amt:,}) dari User {uid} → status: {state}.")
     elif kind == "extract":
         row = db.execute("SELECT user_id, chat_id, amount, status FROM extract_orders WHERE order_id=?", (oid,)).fetchone()
         if not row or row[0] != uid or row[3] != "waiting_payment":
@@ -2277,10 +2286,10 @@ def pay_with_balance(c):
         db.execute("UPDATE voucher_orders SET pay_method='Saldo Wallet' WHERE order_id=?", (oid,))
         db.commit()
         user_state.pop(uid, None)
-        bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{base_total:,})!")
+        bot.answer_callback_query(c.id, f"Dibayar pakai saldo ({fmt_coin(base_total)})!")
         bot.send_message(
             chat_id,
-            f"✅ Pembayaran Saldo (*Rp{base_total:,}*) diterima untuk Order Voucher *#{oid}* ({qty}x)!\n"
+            f"✅ Pembayaran Coin Wallet (*{fmt_coin(base_total)}*) diterima untuk Order Voucher *#{oid}* ({qty}x)!\n"
             "Admin sudah menerima notifikasi untuk menginput voucher masa aktif Anda ke server. Anda akan dikabari begitu selesai.",
             parse_mode="Markdown",
         )
@@ -2300,20 +2309,20 @@ def pay_with_balance(c):
         user_state.pop(uid, None)
         ok, state = start_smali_order(oid)
         if ok and state == "quota_hold":
-            bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
+            bot.answer_callback_query(c.id, f"Dibayar pakai saldo ({fmt_coin(w_amt)})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order Smali Patcher *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+                f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order Smali Patcher *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
                 parse_mode="Markdown",
             )
         elif ok:
-            bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
+            bot.answer_callback_query(c.id, f"Dibayar pakai saldo ({fmt_coin(w_amt)})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order Smali Patcher *#{oid}* (API {api}) sedang diproses di GitHub Actions (±1–2 menit). Modul ZIP akan dikirim otomatis ke sini.",
+                f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order Smali Patcher *#{oid}* (API {api}) sedang diproses di GitHub Actions (±1–2 menit). Modul ZIP akan dikirim otomatis ke sini.",
                 parse_mode="Markdown",
             )
-            bot.send_message(ADMIN_ID, f"[BAYAR SALDO] Smali Order #{oid} (API {api} | Rp{w_amt:,}) dari User {uid} mulai diproses.")
+            bot.send_message(ADMIN_ID, f"[BAYAR COIN] Smali Order #{oid} (API {api} | {fmt_coin(w_amt)} / Rp{w_amt:,}) dari User {uid} mulai diproses.")
         else:
             with wallet_lock:
                 db.execute("UPDATE smali_orders SET status='refunded' WHERE order_id=?", (oid,))
@@ -2336,20 +2345,20 @@ def pay_with_balance(c):
         user_state.pop(uid, None)
         ok, state = start_gki_finasu_order(oid)
         if ok and state == "quota_hold":
-            bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
+            bot.answer_callback_query(c.id, f"Dibayar pakai saldo ({fmt_coin(w_amt)})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order GKI FinaSU *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+                f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order GKI FinaSU *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
                 parse_mode="Markdown",
             )
         elif ok:
-            bot.answer_callback_query(c.id, f"Dibayar pakai saldo (Rp{w_amt:,})!")
+            bot.answer_callback_query(c.id, f"Dibayar pakai saldo ({fmt_coin(w_amt)})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai saldo (*Rp{w_amt:,}* — diskon wallet). Order GKI FinaSU Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
+                f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order GKI FinaSU Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
                 parse_mode="Markdown",
             )
-            bot.send_message(ADMIN_ID, f"[BAYAR SALDO] GKI FinaSU Order #{oid} ({gki_branch} | {brand} | Rp{w_amt:,}) dari User {uid} mulai di-build.")
+            bot.send_message(ADMIN_ID, f"[BAYAR COIN] GKI FinaSU Order #{oid} ({gki_branch} | {brand} | {fmt_coin(w_amt)} / Rp{w_amt:,}) dari User {uid} mulai di-build.")
         else:
             with wallet_lock:
                 db.execute("UPDATE gki_finasu_orders SET status='refunded' WHERE order_id=?", (oid,))
@@ -2491,12 +2500,12 @@ def cb_admin_refund(c):
             chat_id,
             f"💸 *Refund Otomatis Berhasil — Order #{oid}*\n\n"
             f"Mohon maaf, proses Order `#{oid}` mengalami kendala.\n"
-            f"Dana sebesar *Rp{amt:,}* sudah dikembalikan ke *Saldo Wallet* Anda (Saldo sekarang: *Rp{get_balance(uid):,}*) dan dapat langsung digunakan kembali kapan saja.",
+            f"Dana sebesar *🪙 {fmt_coin(amt)}* (`Rp{amt:,}`) sudah dikembalikan ke *Coin Wallet* Anda (Saldo sekarang: *🪙 {fmt_coin(get_balance(uid))}*) dan dapat langsung digunakan kembali kapan saja.",
             parse_mode="Markdown",
         )
     except Exception:
         pass
-    ref_tag = f"Rp{amt:,} Wallet"
+    ref_tag = f"{fmt_coin(amt)} (Rp{amt:,}) Wallet"
     bot.answer_callback_query(c.id, f"Refund {ref_tag} terkirim ke User {uid}!")
     try:
         bot.edit_message_text(
@@ -3138,7 +3147,24 @@ def cmd_addsaldo(msg):
     except ValueError:
         return bot.reply_to(msg, "user_id dan nominal harus angka.")
     add_balance(tid, amt)
-    bot.reply_to(msg, f"Saldo user `{tid}` ditambah `Rp{amt:,}` → total `Rp{get_balance(tid):,}`.", parse_mode="Markdown")
+    bot.reply_to(msg, f"Saldo user `{tid}` ditambah `{fmt_coin(amt)}` (`Rp{amt:,}`) → total `{fmt_coin(get_balance(tid))}`.", parse_mode="Markdown")
+
+
+@bot.message_handler(commands=["addcoin"])
+def cmd_addcoin(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    parts = msg.text.split()
+    if len(parts) != 3:
+        return bot.reply_to(msg, "Format: `/addcoin user_id jumlah_coin` (contoh: `/addcoin 12345 5` atau `/addcoin 12345 1.5`)", parse_mode="Markdown")
+    try:
+        tid = int(parts[1])
+        coins = float(parts[2].replace(",", "."))
+        amt = int(round(coins * COIN_IDR_RATE))
+    except ValueError:
+        return bot.reply_to(msg, "User ID dan jumlah coin harus berupa angka.")
+    add_balance(tid, amt)
+    bot.reply_to(msg, f"🪙 Saldo user `{tid}` ditambah `{fmt_coin(amt)}` (`Rp{amt:,}`) → total `{fmt_coin(get_balance(tid))}`.", parse_mode="Markdown")
 
 
 @bot.message_handler(commands=["quota"])
@@ -3348,9 +3374,9 @@ def ask_extract_part(chat_id: int, msg_id: int = None, selected: list = None):
     price = calc_extract_price(len(selected)) if selected else PRICE_EXTRACT
     bprice = calc_extract_price(2)
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"⚡ Preset: boot.img + vbmeta.img (Rp{bprice:,})", callback_data="exbpreset:boot.img,vbmeta.img"))
-    kb.add(InlineKeyboardButton(f"⚡ Preset: init_boot.img + vbmeta.img (Rp{bprice:,})", callback_data="exbpreset:init_boot.img,vbmeta.img"))
-    kb.add(InlineKeyboardButton(f"⚡ Preset: boot + dtbo + vbmeta (Rp{bprice:,})", callback_data="exbpreset:boot.img,dtbo.img,vbmeta.img"))
+    kb.add(InlineKeyboardButton(f"⚡ Preset: boot.img + vbmeta.img ({fmt_coin(bprice)})", callback_data="exbpreset:boot.img,vbmeta.img"))
+    kb.add(InlineKeyboardButton(f"⚡ Preset: init_boot.img + vbmeta.img ({fmt_coin(bprice)})", callback_data="exbpreset:init_boot.img,vbmeta.img"))
+    kb.add(InlineKeyboardButton(f"⚡ Preset: boot + dtbo + vbmeta ({fmt_coin(bprice)})", callback_data="exbpreset:boot.img,dtbo.img,vbmeta.img"))
     for i in range(0, len(ALLOWED_PARTS), 2):
         row = []
         for p in ALLOWED_PARTS[i : i + 2]:
@@ -3358,7 +3384,7 @@ def ask_extract_part(chat_id: int, msg_id: int = None, selected: list = None):
             row.append(InlineKeyboardButton(f"{mark} {p}", callback_data=f"exbtog:{p}"))
         kb.row(*row)
     if selected:
-        kb.add(InlineKeyboardButton(f"🚀 Lanjut Kirim Link ({len(selected)} Partisi — Rp{price:,})", callback_data="exbgo:next"))
+        kb.add(InlineKeyboardButton(f"🚀 Lanjut Kirim Link ({len(selected)} Partisi — {fmt_coin(price)})", callback_data="exbgo:next"))
     else:
         kb.add(InlineKeyboardButton("⚠️ Pilih minimal 1 partisi dulu", callback_data="exbgo:next"))
     kb.add(InlineKeyboardButton("🗜️ Extract .lz4 → .img (Samsung — Gratis)", callback_data="tool:extractlz4"))
@@ -3367,10 +3393,10 @@ def ask_extract_part(chat_id: int, msg_id: int = None, selected: list = None):
     text = (
         f"📦 *Extract Partisi dari Link ROM `.zip`* (Multi-Select)\n"
         "_Mendukung Recovery/OTA ROM `.zip` & `payload.bin` (tanpa download ROM penuh)._\n\n"
-        "💰 *Skema Harga:*\n"
-        f"• 1 Partisi: `Rp{PRICE_EXTRACT:,}` (kirim langsung `.img`)\n"
-        f"• 2–3 Partisi (Bundle): `Rp{bprice:,}` (disatukan jadi 1 file `.zip`)\n"
-        f"• 4–{EXTRACT_MAX_PARTS} Partisi: `+Rp1,000`/partisi tambahan (1 file `.zip`)\n\n"
+        "🪙 *Skema Harga:*\n"
+        f"• 1 Partisi: `{fmt_coin(PRICE_EXTRACT)}` (kirim langsung `.img`)\n"
+        f"• 2–3 Partisi (Bundle): `{fmt_coin(bprice)}` (disatukan jadi 1 file `.zip`)\n"
+        f"• 4–{EXTRACT_MAX_PARTS} Partisi: `+{fmt_coin(1000)}`/partisi tambahan (1 file `.zip`)\n\n"
         f"📌 *Dipilih ({len(selected)}/{EXTRACT_MAX_PARTS}):* {sel_txt}\n\n"
         "✅ *Sumber Support:* Direct link Recovery/OTA `.zip` (Xiaomi/POCO/Redmi, OnePlus/Realme/Oppo, Pixel/Custom ROM).\n"
         "❌ *Tidak Support:* Fastboot `.tgz`, Odin Samsung `.tar.md5` (pakai `/lz4`), atau link non-direct.\n\n"
@@ -3443,8 +3469,8 @@ def ask_smali_upload(chat_id: int, msg_id: int = None):
         f"🧩 *Smali Patcher (`services.jar` + Auto-Deodex)*\n"
         "_Support Android 10–17 | Output langsung Modul ZIP Magisk / KernelSU / APatch (±1–2 menit)._\n\n"
         "💰 *Tarif:*\n"
-        f"• Sudah Deodex (`services.jar`): `Rp{PRICE_SMALI:,}`\n"
-        f"• Belum Deodex / Auto-Deodex (`services.vdex` / `.zip`): `Rp{PRICE_SMALI_DEODEX:,}`\n\n"
+        f"• Sudah Deodex (`services.jar`): `{fmt_coin(PRICE_SMALI)}`\n"
+        f"• Belum Deodex / Auto-Deodex (`services.vdex` / `.zip`): `{fmt_coin(PRICE_SMALI_DEODEX)}`\n\n"
         "📤 *Langkah 1:* Kirim file langsung ke chat ini (atau kirim link Google Drive publik):\n"
         "• `services.jar` (sudah deodex `>= 1 MB`), *ATAU*\n"
         "• `services.vdex` (`/system/framework/oat/arm64/services.vdex`), *ATAU*\n"
@@ -3485,12 +3511,12 @@ def ask_smali_patches(chat_id: int, msg_id: int, st: dict):
     for pid, plabel in SMALI_PATCHES:
         mark = "✅" if pid in selected else "⬜"
         kb.add(InlineKeyboardButton(f"{mark} {plabel}", callback_data=f"smpatch:{pid}"))
-    kb.add(InlineKeyboardButton(f"🚀 Lanjut Bayar (Rp{price:,})", callback_data="smpay:go"))
+    kb.add(InlineKeyboardButton(f"🚀 Lanjut Bayar ({fmt_coin(price)})", callback_data="smpay:go"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="smback:api"))
     chosen_txt = ", ".join(f"`{p}`" for p in selected) if selected else "_(belum ada yang dipilih)_"
     bot.edit_message_text(
         f"🧩 *Langkah 3: Pilih Patch Smali*\n"
-        f"• Mode: *{mode_lbl}* (`Rp{price:,}`)\n"
+        f"• Mode: *{mode_lbl}* (`{fmt_coin(price)}`)\n"
         f"• Android API: `{st['api']}`\n"
         f"• Dipilih ({len(selected)}): {chosen_txt}\n\n"
         "Tap tombol di bawah untuk mencentang/menghapus patch, lalu klik *Lanjut Bayar*:",
@@ -3522,7 +3548,7 @@ def ask_gki_su_variant(chat_id: int, msg_id: int = None):
         "🔥 *GKI Built-in Root — Khusus Kernel GKI 5.10–6.12*\n"
         "_Compile kernel AOSP GKI resmi (5.10 / 5.15 / 6.1 / 6.6 / 6.12) dengan SU Built-in + output AnyKernel3 ZIP siap flash._\n\n"
         "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung OneUI, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.10`–`6.12`.\n"
-        f"• Harga: Brand *AuroraX* `Rp{PRICE_AURORA:,}` | *Custom Brand* `Rp{PRICE_CUSTOM_BRAND:,}`.\n\n"
+        f"• Harga: Brand *AuroraX* `{fmt_coin(PRICE_AURORA)}` | *Custom Brand* `{fmt_coin(PRICE_CUSTOM_BRAND)}`.\n\n"
         "Pilih *varian SU Built-in* yang diinginkan:"
     )
     if msg_id:
@@ -3551,8 +3577,8 @@ def ask_gki_finasu_branch(chat_id: int, msg_id: int = None, su_variant: str = "f
 def ask_gki_finasu_brand(chat_id: int, msg_id: int, gki_branch: str, su_variant: str = "finasu"):
     su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"Pakai Brand AuroraX - Rp{PRICE_AURORA:,}", callback_data="gkibrand:aurora"))
-    kb.add(InlineKeyboardButton(f"Custom Brand (Nama Sendiri) - Rp{PRICE_CUSTOM_BRAND:,}", callback_data="gkibrand:custom"))
+    kb.add(InlineKeyboardButton(f"Pakai Brand AuroraX - {fmt_coin(PRICE_AURORA)}", callback_data="gkibrand:aurora"))
+    kb.add(InlineKeyboardButton(f"Custom Brand (Nama Sendiri) - {fmt_coin(PRICE_CUSTOM_BRAND)}", callback_data="gkibrand:custom"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"gkisu:{su_variant}"))
     bot.edit_message_text(
         f"Target: *GKI {su_lbl} Built-in (`{gki_branch}`)*\n\nPilih opsi brand `uname` kernel:",
@@ -3593,7 +3619,7 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:gki:{oid}"))
     if bal >= w_amt:
-        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:gki:{oid}"))
+        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → {fmt_coin(w_amt)} | Saldo {fmt_coin(bal)})", callback_data=f"paybal:gki:{oid}"))
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(
             chat_id,
@@ -3603,8 +3629,8 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
                 f"Varian SU: *{su_lbl}*\n"
                 f"Kernel GKI: `{gki_branch}`\n"
                 f"Brand: *{brand}*\n"
-                f"Total QRIS (kode unik): *Rp{amt:,}*\n"
-                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n"
+                f"Total: *{fmt_coin(amt, strip_unique=True)}* (Transfer QRIS: *Rp{amt:,}*)\n"
+                f"Total Coin Wallet: *{fmt_coin(w_amt)}* _(hemat {fmt_coin(max(0, ((amt // 1000) * 1000) - w_amt))} | Saldo: {fmt_coin(bal)})_\n"
                 f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
                 "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Stars / Saldo*).\n"
                 "⚠️ *Disclaimer:* Wajib backup `boot.img` / `init_boot.img` original sebelum flash hasil recompile."
@@ -3801,7 +3827,7 @@ def cb_smali_pay(c):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:smali:{oid}"))
     if bal >= w_amt:
-        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → Rp{w_amt:,} | Saldo Rp{bal:,})", callback_data=f"paybal:smali:{oid}"))
+        kb.add(InlineKeyboardButton(f"💳 Bayar Saldo (Hemat → {fmt_coin(w_amt)} | Saldo {fmt_coin(bal)})", callback_data=f"paybal:smali:{oid}"))
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(
             c.message.chat.id,
@@ -3810,8 +3836,8 @@ def cb_smali_pay(c):
                 f"Order Smali Patcher *#{oid}*\n"
                 f"Android API: `{api}`\n"
                 f"Patch: `{patches_csv}`\n"
-                f"Total QRIS (kode unik): *Rp{amt:,}*\n"
-                f"Total Saldo Wallet: *Rp{w_amt:,}* _(hemat Rp{amt - w_amt:,} | Saldo: Rp{bal:,})_\n"
+                f"Total: *{fmt_coin(amt, strip_unique=True)}* (Transfer QRIS: *Rp{amt:,}*)\n"
+                f"Total Coin Wallet: *{fmt_coin(w_amt)}* _(hemat {fmt_coin(max(0, ((amt // 1000) * 1000) - w_amt))} | Saldo: {fmt_coin(bal)})_\n"
                 f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
                 "⚠️ Jika transfer QRIS, nominal *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Stars / Saldo*).\n"
                 "_Catatan: Selalu siapkan akses disable modul (KSU/TWRP/Safe Mode) sebelum flash._"
@@ -3868,7 +3894,7 @@ def cb_expart(c):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:extract"))
     bot.edit_message_text(
-        f"Partisi dipilih: *`{part}`* (`Rp{PRICE_EXTRACT:,}`)\n\n"
+        f"Partisi dipilih: *`{part}`* (`{fmt_coin(PRICE_EXTRACT)}`)\n\n"
         "Sekarang kirim *direct link Recovery / OTA ROM `.zip`* (harus link langsung ke file `.zip`, bukan `.tgz` / halaman web).\n"
         "Contoh: `https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/.../miui_...zip`",
         c.message.chat.id,
@@ -3932,7 +3958,7 @@ def cb_exbundle_go(c):
     pkg_note = "1 file `.zip` paket" if len(sel) > 1 else "file `.img` langsung"
     bot.edit_message_text(
         f"📦 *Partisi Dipilih ({len(sel)}):* `{', '.join(sel)}`\n"
-        f"💰 *Tarif:* `Rp{bprice:,}` ({pkg_note})\n\n"
+        f"🪙 *Tarif:* `{fmt_coin(bprice)}` ({pkg_note})\n\n"
         "Sekarang kirim *direct link Recovery / OTA ROM `.zip`* (bot akan validasi isi partisi terlebih dahulu sebelum bayar):",
         c.message.chat.id,
         c.message.message_id,
@@ -4811,7 +4837,7 @@ def pick_outfmt_cb(c):
         kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
         bot.answer_callback_query(c.id)
         bot.edit_message_text(
-            f"📲 *Opsi Output Odin `.tar` (+Rp{PRICE_ODIN_TAR:,})*\n\n"
+            f"📲 *Opsi Output Odin `.tar` (+{fmt_coin(PRICE_ODIN_TAR)})*\n\n"
             "Kirim file *`boot.img`* atau *`boot.img.lz4`* bawaan (stock) HP Samsung Anda ke chat ini (upload langsung hingga 150 MB, atau kirim link Google Drive / HTTPS publik).\n\n"
             "_Catatan: File ini dipakai untuk auto-repack kernel hasil compile agar ramdisk & DTB 100% cocok dengan One UI HP Anda._",
             c.message.chat.id,
@@ -4935,14 +4961,14 @@ def handle_text(msg):
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:brand:{oid}"))
         if bal >= amt:
-            kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:brand:{oid}"))
+            kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Coin ({fmt_coin(bal)})", callback_data=f"paybal:brand:{oid}"))
         with open(QRIS_PATH, "rb") as q:
             return bot.send_photo(
                 msg.chat.id,
                 q,
                 caption=(
                     f"Order Modul Brand GKI *#{oid}*\nBrand: *{txt}*\n"
-                    f"Total QRIS (kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n"
+                    f"Total: *{fmt_coin(amt, strip_unique=True)}* (Transfer QRIS: *Rp{amt:,}* | Saldo: `{fmt_coin(bal)}`)\n"
                     f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
                     "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Stars / Saldo*)."
                 ),
@@ -5069,7 +5095,7 @@ def handle_text(msg):
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:extract:{oid}"))
         if bal >= amt:
-            kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Saldo (Rp{bal:,})", callback_data=f"paybal:extract:{oid}"))
+            kb.add(InlineKeyboardButton(f"💳 Bayar Instan Pakai Coin ({fmt_coin(bal)})", callback_data=f"paybal:extract:{oid}"))
         with open(QRIS_PATH, "rb") as q:
             return bot.send_photo(
                 msg.chat.id,
@@ -5077,7 +5103,7 @@ def handle_text(msg):
                 caption=(
                     f"Order Extract *#{oid}*\n"
                     f"Partisi: *`{part_name}`*{' (1 Paket .zip)' if len(wanted_parts) > 1 else ''}\n"
-                    f"Total QRIS (kode unik): *Rp{amt:,}* (Saldo: `Rp{bal:,}`)\n"
+                    f"Total: *{fmt_coin(amt, strip_unique=True)}* (Transfer QRIS: *Rp{amt:,}* | Saldo: `{fmt_coin(bal)}`)\n"
                     f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_"
                     f"{preflight_note}\n"
                     "⚠️ Transfer *HARUS persis sampai 3 digit terakhir*, lalu kirim bukti transfer (atau klik *Bayar Stars / Saldo*)."
