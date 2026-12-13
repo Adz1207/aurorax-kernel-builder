@@ -243,6 +243,23 @@ jobs:
                   open(p, "w").write(ns)
                   print(f"Patched {p} (.weak + ENTRY -> WEAK) for Clang IAS")
           EOF
+          # Fix __bad_udelay under Clang LTO in Xiaomi battery_secrete/onewire_gpio.c (Delay_us calling udelay(T) with T > 2000)
+          if [ -f drivers/power/supply/battery_secrete/onewire_gpio.c ]; then
+            python3 - << 'EOF'
+          import re
+          p = "drivers/power/supply/battery_secrete/onewire_gpio.c"
+          s = open(p).read()
+          ns = re.sub(
+              r"void\s+Delay_us\s*\(\s*unsigned\s+int\s+T\s*\)\s*\{\s*udelay\s*\(\s*T\s*\)\s*;\s*\}",
+              "void Delay_us(unsigned int T)\n{\n\tif (T >= 1000)\n\t\tmdelay(T / 1000);\n\tif (T % 1000)\n\t\tudelay(T % 1000);\n}",
+              s,
+              count=1,
+          )
+          if ns != s:
+              open(p, "w").write(ns)
+              print("Patched onewire_gpio.c Delay_us() to avoid __bad_udelay under Clang LTO")
+          EOF
+          fi
           # Strip hardcoded -Werror / -Werror=... and duplicate LLD import-instr-limit from Makefiles cleanly
           sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g; s/-Wl,-mllvm,-import-instr-limit=[0-9]+//g; s/-mllvm[[:space:]]+-import-instr-limit=[0-9]+//g; s/--plugin-opt=-import-instr-limit=[0-9]+//g' Makefile
           find drivers sound net fs kernel arch -type f \( -name "Makefile" -o -name "Kbuild" \) -exec sed -i -E 's/-Werror=[^[:space:])"'\'']+//g; s/-Werror-implicit-function-declaration//g; s/(^|[[:space:]])-Werror([[:space:]]|$)/\1\2/g' {} + 2>/dev/null || true
