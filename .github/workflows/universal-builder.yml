@@ -532,6 +532,33 @@ jobs:
             for cfg in $(printf '%s\n' "$P" | jq -r '.enable_configs[]? // empty' 2>/dev/null); do
               ./scripts/config --file out/.config --enable "$cfg" || true
             done
+            TCP_CONG=$(printf '%s\n' "$P" | jq -r '.tcp_cong // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+            case "$TCP_CONG" in
+              bbr|westwood|cubic|vegas|htcp|reno)
+                echo "=== Configuring TCP Congestion Algorithm: $TCP_CONG ==="
+                ./scripts/config --file out/.config \
+                  --enable TCP_CONG_ADVANCED \
+                  --disable DEFAULT_BBR \
+                  --disable DEFAULT_CUBIC \
+                  --disable DEFAULT_WESTWOOD \
+                  --disable DEFAULT_VEGAS \
+                  --disable DEFAULT_HTCP \
+                  --disable DEFAULT_RENO
+                if [ "$TCP_CONG" = "bbr" ]; then
+                  ./scripts/config --file out/.config --enable NET_SCH_FQ --enable NET_SCH_FQ_CODEL --enable TCP_CONG_BBR --enable DEFAULT_BBR --set-str DEFAULT_TCP_CONG "bbr"
+                elif [ "$TCP_CONG" = "westwood" ]; then
+                  ./scripts/config --file out/.config --enable TCP_CONG_WESTWOOD --enable DEFAULT_WESTWOOD --set-str DEFAULT_TCP_CONG "westwood"
+                elif [ "$TCP_CONG" = "cubic" ]; then
+                  ./scripts/config --file out/.config --enable TCP_CONG_CUBIC --enable DEFAULT_CUBIC --set-str DEFAULT_TCP_CONG "cubic"
+                elif [ "$TCP_CONG" = "vegas" ]; then
+                  ./scripts/config --file out/.config --enable TCP_CONG_VEGAS --enable DEFAULT_VEGAS --set-str DEFAULT_TCP_CONG "vegas"
+                elif [ "$TCP_CONG" = "htcp" ]; then
+                  ./scripts/config --file out/.config --enable TCP_CONG_HTCP --enable DEFAULT_HTCP --set-str DEFAULT_TCP_CONG "htcp"
+                elif [ "$TCP_CONG" = "reno" ]; then
+                  ./scripts/config --file out/.config --enable DEFAULT_RENO --set-str DEFAULT_TCP_CONG "reno"
+                fi
+                ;;
+            esac
           fi
           if [ "$MODE" = "ksun" ]; then
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')

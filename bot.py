@@ -96,6 +96,9 @@ from aurorax.config import (  # noqa: E402
     DEFAULT_DAILY_LIMIT_MIN,
     GKI_SU_VARIANTS,
     GKI_SU_LABELS,
+    TCP_CONG_ALGOS,
+    TCP_CONG_MAP,
+    TCP_CONG_ALLOWED,
     ROM_TYPES,
     ROM_TYPE_MAP,
     KERNEL_VERSIONS,
@@ -158,6 +161,9 @@ from aurorax.images import (  # noqa: E402
     format_scan_report,
     build_gki_brand_zip_bytes,
     analyze_root_stack,
+    detect_kernel_tcp_algos,
+    patch_anykernel_tcp_zip,
+    build_tcp_module_zip_bytes,
 )
 
 bot = telebot.TeleBot(BOT_TOKEN)
@@ -1091,6 +1097,7 @@ def build_main_menu(page: int = 0):
     kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU) - Rp{PRICE_AURORA:,}", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - Rp{PRICE_SMALI:,}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - Rp{PRICE_EXTRACT:,}", callback_data="tool:extract"))
+    kb.add(InlineKeyboardButton("🌐 Modifikasi TCP Congestion (AnyKernel / Recompile)", callback_data="tool:tcptweak"))
     kb.row(
         InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
         InlineKeyboardButton("👤 Profil & Referral", callback_data="tool:profile"),
@@ -1200,6 +1207,35 @@ def is_samsung_state(st: dict) -> bool:
     return classify_device_brand(st.get("codename", ""), st.get("label", ""), st.get("repo", "")) == "samsung"
 
 
+def ask_tcp_algo(chat_id: int, st: dict, msg_id: int = None):
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("🚀 BBR (⭐ Rekomendasi — 4G/5G & Gaming)", callback_data="ordtcp:bbr"))
+    kb.add(InlineKeyboardButton("📶 Westwood (Stabil di Sinyal Naik-Turun)", callback_data="ordtcp:westwood"))
+    kb.row(
+        InlineKeyboardButton("🛡️ Cubic (Standar)", callback_data="ordtcp:cubic"),
+        InlineKeyboardButton("🎯 Vegas (Low Latency)", callback_data="ordtcp:vegas"),
+    )
+    kb.row(
+        InlineKeyboardButton("⚡ HTCP (Wi-Fi/5G)", callback_data="ordtcp:htcp"),
+        InlineKeyboardButton("🧱 Reno (Klasik)", callback_data="ordtcp:reno"),
+    )
+    kb.add(InlineKeyboardButton("⏭️ Bawaan Kernel (Tanpa Ubah TCP)", callback_data="ordtcp:default"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:brand"))
+    text = (
+        f"Target: *{st['label']}*\n"
+        f"Mode: *{st['mode'].upper()}* | Brand: *{st['brand']}*\n\n"
+        "🌐 *Pilih TCP Congestion Algorithm (Gratis — Ditanam di Kernel):*\n"
+        "⭐ *Rekomendasi Terbaik:* *`BBR`* (Google BBR + `fq` qdisc) — paling kencang & stabil untuk jaringan seluler 4G/5G dan gaming.\n"
+        "• *`Westwood`* — alternatif terbaik bila sering di area sinyal naik-turun.\n"
+        "• *`Cubic`* — standar default Android/Linux.\n\n"
+        "Pilih algoritma yang ingin dikunci sebagai default kernel:"
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
 def ask_output_format(chat_id: int, st: dict, msg_id: int = None):
     base = st["brand_base_amount"]
     kb = InlineKeyboardMarkup()
@@ -1270,6 +1306,7 @@ def register_bot_commands():
             BotCommand("extract", "📦 Extract Partisi ROM"),
             BotCommand("lz4", "🗜️ Extract .lz4 → .img Samsung (Gratis)"),
             BotCommand("totar", "📲 Bungkus .img → .tar Siap Odin (Gratis)"),
+            BotCommand("tcptweak", "🌐 Modifikasi TCP Congestion (BBR/Westwood/dll)"),
             BotCommand("cekboot", "🔍 Cek boot.img / AnyKernel3 (Gratis)"),
             BotCommand("cekstack", "🩺 Cek Konflik Modul Root (Gratis)"),
             BotCommand("paysupport", "🛟 Bantuan Pembayaran & Refund"),
@@ -1701,6 +1738,131 @@ def create_voucher_order_and_invoice(uid: int, chat_id: int, username: str, qty:
     )
     with open(QRIS_PATH, "rb") as q:
         bot.send_photo(chat_id, q, caption=caption, parse_mode="Markdown", reply_markup=kb)
+
+
+def build_tcptweak_menu() -> tuple[str, InlineKeyboardMarkup]:
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("📦 Patch AnyKernel3 .zip Existing (Instan & Gratis)", callback_data="tcpmode:existing"))
+    kb.add(InlineKeyboardButton("🔨 Recompile Kernel Baru (Brand AuroraX / Custom)", callback_data="tcpmode:recompile"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+    text = (
+        "🌐 *Modifikasi TCP Congestion Algorithm*\n\n"
+        "Tingkatkan stabilitas sinyal, throughput 4G/5G, dan kurangi latency/ping gaming dengan mengubah algoritma TCP Congestion kernel (misal *BBR*, *Westwood*, *Cubic*, *Vegas*, *HTCP*).\n\n"
+        "Pilih metode yang diinginkan:\n"
+        "1️⃣ *Patch AnyKernel3 `.zip` Existing (Instan):* kirim file AnyKernel3 `.zip` Anda → bot memindai algoritma TCP yang tersedia di kernel, memberi ⭐ rekomendasi terbaik, lalu memodifikasi AnyKernel3 `.zip` + modul pendamping.\n"
+        "2️⃣ *Recompile Kernel Baru (AuroraX / Custom Brand):* bangun ulang kernel dari source dan tanam langsung *BBR / Westwood / dll* sebagai `CONFIG_DEFAULT_TCP_CONG` di dalam kernel!"
+    )
+    return text, kb
+
+
+@bot.message_handler(commands=["tcptweak"])
+def cmd_tcptweak(msg):
+    user_state.pop(msg.from_user.id, None)
+    text, kb = build_tcptweak_menu()
+    bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:tcptweak")
+def cb_tcptweak_menu(c):
+    user_state.pop(c.from_user.id, None)
+    text, kb = build_tcptweak_menu()
+    bot.answer_callback_query(c.id)
+    try:
+        bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+    except Exception:
+        bot.send_message(c.message.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("tcpmode:"))
+def cb_tcptweak_mode(c):
+    uid = c.from_user.id
+    mode = c.data.split(":", 1)[1]
+    bot.answer_callback_query(c.id)
+    if mode == "existing":
+        user_state[uid] = {"step": "wait_tcp_ak3"}
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:tcptweak"))
+        txt = (
+            "📦 *Patch AnyKernel3 `.zip` Existing — TCP Congestion*\n\n"
+            "Kirim file *AnyKernel3 `.zip`* Anda (maks. 65 MB) langsung ke chat ini.\n\n"
+            "Bot akan memindai isi kernel untuk mendeteksi algoritma TCP yang sudah tersedia (`bbr`, `westwood`, `cubic`, dll) dan merekomendasikan pilihan terbaik sebelum memodifikasi ZIP!"
+        )
+        try:
+            bot.edit_message_text(txt, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+        except Exception:
+            bot.send_message(c.message.chat.id, txt, parse_mode="Markdown", reply_markup=kb)
+    elif mode == "recompile":
+        user_state.pop(uid, None)
+        text, kb = build_main_menu(0)
+        tip = (
+            "🔨 *Recompile Kernel Baru + TCP Congestion Custom*\n"
+            "_Pilih merk/device (atau Request Codename) di bawah. Setelah pilih Brand (AuroraX / Custom), bot akan menampilkan menu pilih *TCP Congestion Algorithm* (BBR / Westwood / Cubic / Vegas / HTCP) untuk dikunci langsung di kernel!_\n\n"
+        )
+        try:
+            bot.edit_message_text(tip + text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+        except Exception:
+            bot.send_message(c.message.chat.id, tip + text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("ak3tcp:"))
+def cb_ak3_apply_tcp(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "pick_ak3_tcp" or not st.get("ak3_tmp_path"):
+        return bot.answer_callback_query(c.id, "Sesi habis, kirim ulang AnyKernel3 .zip via /tcptweak.", show_alert=True)
+    algo = c.data.split(":", 1)[1].strip().lower()
+    if not re.fullmatch(r"[a-z0-9_]{2,16}", algo):
+        return bot.answer_callback_query(c.id, "Algoritma tidak valid.", show_alert=True)
+    tmp_path = st["ak3_tmp_path"]
+    tmp_dir = st.get("ak3_tmp_dir", "")
+    orig_name = st.get("ak3_name", "AnyKernel3.zip")
+    user_state.pop(uid, None)
+    bot.answer_callback_query(c.id, f"Memodifikasi AnyKernel3 untuk TCP {algo.upper()}...")
+    try:
+        with open(tmp_path, "rb") as f:
+            raw_zip = f.read()
+        patched_zip = patch_anykernel_tcp_zip(raw_zip, algo)
+        mod_zip = build_tcp_module_zip_bytes(algo)
+        base_n = orig_name[:-4] if orig_name.lower().endswith(".zip") else orig_name
+        out_ak3 = f"{base_n}-TCP-{algo.upper()}.zip"
+        out_mod = f"AuroraX-TCP-{algo.upper()}-Module.zip"
+        qdisc = "fq" if algo == "bbr" else "fq_codel"
+        bot.send_document(
+            c.message.chat.id,
+            (out_ak3, io.BytesIO(patched_zip)),
+            caption=(
+                f"✅ *AnyKernel3 `.zip` Berhasil Dimodifikasi (TCP: `{algo.upper()}`)*\n"
+                f"• File: `{out_ak3}`\n"
+                f"• Qdisc: `{qdisc}` | TCP: `{algo}`\n"
+                "• Disisipkan `ramdisk/overlay.d/init.aurorax_tcp.rc` + label `[TCP]` di `anykernel.sh`.\n\n"
+                "Flash lewat TWRP / Franco Kernel Manager."
+            ),
+            parse_mode="Markdown",
+        )
+        bot.send_document(
+            c.message.chat.id,
+            (out_mod, io.BytesIO(mod_zip)),
+            caption=(
+                f"🧩 *Bonus Modul Pendamping (`{out_mod}`)*\n"
+                "_Khusus Android 11–16 (header v3/v4 / tanpa ramdisk di boot.img): install modul ini di KernelSU / APatch / Magisk agar TCP "
+                f"`{algo}` + `{qdisc}` dijamin 100% aktif otomatis saat boot!_"
+            ),
+            parse_mode="Markdown",
+        )
+        try:
+            bot.edit_message_text(
+                f"✅ Modifikasi TCP Congestion *`{algo.upper()}`* selesai! Kedua file sudah dikirim di bawah.",
+                c.message.chat.id,
+                c.message.message_id,
+                parse_mode="Markdown",
+            )
+        except Exception:
+            pass
+    except Exception as e:
+        bot.send_message(c.message.chat.id, f"❌ Gagal memodifikasi AnyKernel3 `.zip`: `{e}`", parse_mode="Markdown")
+    finally:
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @bot.message_handler(commands=["totar"])
@@ -3935,6 +4097,71 @@ def handle_document(msg):
         }
         return ask_smali_api(wait_m.chat.id, fsize / 1024 / 1024, wait_m.message_id)
 
+    if st and st.get("step") == "wait_tcp_ak3":
+        if not fname.endswith(".zip"):
+            return bot.reply_to(msg, "Kirim file *AnyKernel3 `.zip`* yang valid (bukan `.img`).", parse_mode="Markdown")
+        if doc.file_size and doc.file_size > 65 * 1024 * 1024:
+            return bot.reply_to(msg, "File `.zip` terlalu besar (> 65 MB) untuk AnyKernel3.")
+        wait_m = bot.reply_to(msg, f"🔍 Memindai kernel & algoritma TCP di `{doc.file_name}`...", parse_mode="Markdown")
+
+        def _scan_ak3_tcp():
+            tmp_dir = tempfile.mkdtemp(prefix="tcptweak_")
+            try:
+                if doc.file_size and doc.file_size > 19 * 1024 * 1024:
+                    raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=68 * 1024 * 1024)
+                else:
+                    fi = bot.get_file(doc.file_id)
+                    raw = bot.download_file(fi.file_path)
+                info = detect_kernel_tcp_algos(raw)
+                if not info.get("ok"):
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                    return bot.edit_message_text(f"❌ {info.get('error')}", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+                tmp_path = os.path.join(tmp_dir, "orig.zip")
+                with open(tmp_path, "wb") as f:
+                    f.write(raw)
+                del raw
+                prev_dir = (user_state.get(uid) or {}).get("ak3_tmp_dir")
+                if prev_dir and prev_dir != tmp_dir:
+                    shutil.rmtree(prev_dir, ignore_errors=True)
+                avail = info["available"]
+                rec = info["recommended"]
+                user_state[uid] = {
+                    "step": "pick_ak3_tcp",
+                    "ak3_tmp_dir": tmp_dir,
+                    "ak3_tmp_path": tmp_path,
+                    "ak3_name": doc.file_name or "AnyKernel3.zip",
+                    "tcp_avail": avail,
+                    "tcp_rec": rec,
+                }
+                kb = InlineKeyboardMarkup()
+                for alg in avail[:8]:
+                    star = " ⭐ (Rekomendasi)" if alg == rec else ""
+                    kb.add(InlineKeyboardButton(f"🌐 Terapkan {alg.upper()}{star}", callback_data=f"ak3tcp:{alg}"))
+                if "bbr" not in avail:
+                    kb.add(InlineKeyboardButton("🔨 BBR Tidak Ada? Recompile Baru (Tanam BBR)", callback_data="tcpmode:recompile"))
+                kb.add(InlineKeyboardButton("⬅️ Batal", callback_data="tool:tcptweak"))
+                avail_str = ", ".join(f"`{a}`" for a in avail)
+                bot.edit_message_text(
+                    "🌐 *Hasil Scan TCP Congestion — AnyKernel3*\n\n"
+                    f"• File: `{doc.file_name}`\n"
+                    f"• Kernel: `{info['banner'][:95]}`\n"
+                    f"• Default saat ini: `{info['default_algo']}`\n"
+                    f"• Tersedia di kernel: {avail_str}\n\n"
+                    f"⭐ *Rekomendasi Terbaik:* *`{rec.upper()}`*\n"
+                    f"_{info['rec_reason']}_\n\n"
+                    "Pilih algoritma TCP yang ingin diterapkan:",
+                    wait_m.chat.id,
+                    wait_m.message_id,
+                    parse_mode="Markdown",
+                    reply_markup=kb,
+                )
+            except Exception as e:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                bot.edit_message_text(f"❌ Gagal memindai ZIP: `{e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+
+        threading.Thread(target=_scan_ak3_tcp, daemon=True).start()
+        return
+
     if st and st.get("step") == "wait_totar_file":
         if not fname.endswith(".img"):
             return bot.reply_to(msg, "Kirim file berakhiran `.img` (contoh: `boot.img` atau `folk_patched_*.img`).", parse_mode="Markdown")
@@ -4511,12 +4738,8 @@ def pick_brand_cb(c):
         st["base_amount"] = base
         st["output_fmt"] = "zip"
         st["boot_source"] = ""
-        if is_sam:
-            st["step"] = "pick_outfmt"
-            ask_output_format(c.message.chat.id, st, c.message.message_id)
-        else:
-            st["step"] = "pick_prio"
-            ask_priority(c.message.chat.id, st, c.message.message_id)
+        st["step"] = "pick_tcp"
+        ask_tcp_algo(c.message.chat.id, st, c.message.message_id)
     elif choice == "custom":
         base = PRICE_SAMSUNG_CUSTOM if is_sam else PRICE_CUSTOM_BRAND
         st["brand_base_amount"] = base
@@ -4531,6 +4754,38 @@ def pick_brand_cb(c):
             parse_mode="Markdown",
             reply_markup=kb,
         )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("ordtcp:"))
+def pick_order_tcp_cb(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "pick_tcp":
+        return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
+    alg = c.data.split(":", 1)[1].strip().lower()
+    if alg != "default" and alg not in TCP_CONG_ALLOWED:
+        return bot.answer_callback_query(c.id, "Algoritma TCP tidak valid.", show_alert=True)
+    try:
+        prof = json.loads(st.get("device_profile") or "{}")
+        if not isinstance(prof, dict):
+            prof = {}
+    except Exception:
+        prof = {}
+    if alg == "default":
+        prof.pop("tcp_cong", None)
+    else:
+        prof["tcp_cong"] = alg
+    st["device_profile"] = json.dumps(prof, separators=(",", ":"))
+    st["tcp_cong"] = alg
+    bot.answer_callback_query(c.id, f"TCP: {alg.upper()}" if alg != "default" else "TCP: Bawaan Kernel")
+    if is_samsung_state(st):
+        st["step"] = "pick_outfmt"
+        ask_output_format(c.message.chat.id, st, c.message.message_id)
+    else:
+        st["output_fmt"] = "zip"
+        st["boot_source"] = ""
+        st["step"] = "pick_prio"
+        ask_priority(c.message.chat.id, st, c.message.message_id)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("outfmt:"))
@@ -4897,13 +5152,10 @@ def handle_text(msg):
         if not SAFE_BRAND.match(txt):
             return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
         st["brand"] = txt
-        if is_samsung_state(st):
-            st["step"] = "pick_outfmt"
-            return ask_output_format(msg.chat.id, st)
         st["output_fmt"] = "zip"
         st["boot_source"] = ""
-        st["step"] = "pick_prio"
-        return ask_priority(msg.chat.id, st)
+        st["step"] = "pick_tcp"
+        return ask_tcp_algo(msg.chat.id, st)
 
     if step == "wait_odin_boot":
         url = txt

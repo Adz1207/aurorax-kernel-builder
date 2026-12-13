@@ -79,6 +79,16 @@ GKI_SU_VARIANTS = [
     ("kowsu", "⚡ KowSU Built-in"),
 ]
 GKI_SU_LABELS = {"finasu": "FinaSU", "bakasu": "BakaSU", "kowsu": "KowSU"}
+TCP_CONG_ALGOS = [
+    ("bbr", "🚀 BBR (⭐ Rekomendasi — 4G/5G & Gaming)", "CONFIG_TCP_CONG_BBR"),
+    ("westwood", "📶 Westwood (Stabil di Sinyal Naik-Turun)", "CONFIG_TCP_CONG_WESTWOOD"),
+    ("cubic", "🛡️ Cubic (Default Standar Linux/Android)", "CONFIG_TCP_CONG_CUBIC"),
+    ("vegas", "🎯 Vegas (Fokus Latency Rendah)", "CONFIG_TCP_CONG_VEGAS"),
+    ("htcp", "⚡ HTCP (High-Speed Wi-Fi / 5G)", "CONFIG_TCP_CONG_HTCP"),
+    ("reno", "🧱 Reno (Klasik / Minimalis)", "CONFIG_TCP_CONG_RENO"),
+]
+TCP_CONG_MAP = {k: lbl for k, lbl, _ in TCP_CONG_ALGOS}
+TCP_CONG_ALLOWED = {k for k, _, _ in TCP_CONG_ALGOS}
 TRUSTED_OWNERS = {
     "LineageOS", "xiaomi-sdm678", "xiaomi-begonia-dev", "silont-project",
     "FlopKernel-Series", "clarencelol", "mayuresh2543", "rsuntk", "realahnet",

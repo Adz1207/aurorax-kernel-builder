@@ -461,3 +461,153 @@ def analyze_root_stack(text: str) -> str:
     body = "\n".join(issues) + ("\n\n" if issues else "\n") + "*Saran Pengecekan:*\n" + "\n".join(tips)
     return f"🩺 *Hasil Analisis Stack Root*\n\n{header}\n{body}"
 
+
+def detect_kernel_tcp_algos(raw_zip: bytes) -> dict:
+    """Scan AnyKernel3 .zip untuk mendeteksi versi kernel, algoritma TCP congestion yang tersedia, dan rekomendasi terbaik."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw_zip))
+    except Exception:
+        return {"ok": False, "error": "Bukan file ZIP AnyKernel3 yang valid."}
+    names = z.namelist()
+    if "anykernel.sh" not in names:
+        return {"ok": False, "error": "File `anykernel.sh` tidak ditemukan — pastikan ini arsip AnyKernel3 `.zip`."}
+    kname = next((c for c in ("Image.gz-dtb", "Image.gz", "Image", "Image.lz4-dtb", "Image.lz4", "zImage") if c in names), None)
+    if not kname:
+        return {"ok": False, "error": "File kernel (`Image` / `Image.gz`) tidak ditemukan di dalam ZIP AnyKernel3."}
+    k = z.read(kname)
+    try:
+        if k[:2] == b"\x1f\x8b":
+            img = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(k)
+        elif k[:4] == b"\x02\x21\x4c\x18":
+            img = decompress_lz4_legacy(k)
+        else:
+            img = k
+    except Exception as e:
+        return {"ok": False, "error": f"Gagal dekompresi `{kname}`: {e}"}
+
+    banner = "Tidak terdeteksi"
+    for m in re.finditer(rb"Linux version ([^\x00\n]{5,220})", img):
+        s = m.group(1).decode("utf-8", errors="replace")
+        if "%s" not in s:
+            banner = s
+            break
+    vm = re.match(r"(\d+)\.(\d+)\.(\d+)", banner)
+    ver_tuple = (int(vm.group(1)), int(vm.group(2))) if vm else (0, 0)
+
+    known = ("bbr", "westwood", "cubic", "vegas", "htcp", "veno", "bic", "illinois", "yeah", "reno")
+    available = []
+    default_algo = ""
+    pos = img.find(b"IKCFG_ST")
+    if pos != -1:
+        end = img.find(b"IKCFG_ED", pos)
+        if end != -1:
+            try:
+                cfg_txt = gzip.decompress(img[pos + 8 : end]).decode("utf-8", errors="ignore")
+                md = re.search(r'^CONFIG_DEFAULT_TCP_CONG="([^"]+)"', cfg_txt, re.M)
+                if md:
+                    default_algo = md.group(1).strip().lower()
+                for alg in known:
+                    if alg == "reno" or f"CONFIG_TCP_CONG_{alg.upper()}=y" in cfg_txt:
+                        available.append(alg)
+            except Exception:
+                pass
+    if not available:
+        for alg in known:
+            if alg == "reno" or (f"tcp_{alg}".encode() in img) or (b"\x00" + alg.encode() + b"\x00" in img):
+                available.append(alg)
+        if "cubic" not in available:
+            available.append("cubic")
+
+    if "bbr" in available:
+        rec = "bbr"
+        rec_reason = "BBR tersedia di kernel ini — throughput tertinggi & latency paling stabil untuk 4G/5G & gaming."
+    elif "westwood" in available:
+        rec = "westwood"
+        rec_reason = "BBR tidak ada di kernel ini; Westwood adalah pilihan terbaik untuk sinyal seluler naik-turun (atau pilih Recompile Baru untuk menanam BBR)."
+    else:
+        rec = "cubic"
+        rec_reason = "Kernel ini hanya punya algoritma standar (Cubic/Reno). Untuk mendapatkan BBR / Westwood, pilih opsi Recompile Baru."
+
+    return {
+        "ok": True,
+        "banner": banner,
+        "ver_tuple": ver_tuple,
+        "available": available,
+        "default_algo": default_algo or "cubic",
+        "recommended": rec,
+        "rec_reason": rec_reason,
+    }
+
+
+def patch_anykernel_tcp_zip(raw_zip: bytes, algo: str) -> bytes:
+    """Modifikasi AnyKernel3 .zip existing dengan menyisipkan overlay.d/init.aurorax_tcp.rc dan label kernel.string."""
+    algo = re.sub(r"[^a-z0-9_]", "", algo.lower()) or "bbr"
+    qdisc = "fq" if algo == "bbr" else "fq_codel"
+    rc_content = (
+        "# AuroraX TCP Congestion Auto-Tweak\n"
+        "on property:sys.boot_completed=1\n"
+        f"    write /proc/sys/net/core/default_qdisc {qdisc}\n"
+        f"    write /proc/sys/net/ipv4/tcp_congestion_control {algo}\n"
+    )
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            if item.filename == "ramdisk/overlay.d/init.aurorax_tcp.rc":
+                continue
+            data = zin.read(item.filename)
+            if item.filename == "anykernel.sh":
+                sh = data.decode("utf-8", errors="ignore")
+                if f"[TCP:{algo.upper()}]" not in sh:
+                    sh = re.sub(
+                        r"(kernel\.string=[^\r\n'\"]+)",
+                        rf"\1 [TCP:{algo.upper()}]",
+                        sh,
+                        count=1,
+                    )
+                data = sh.encode("utf-8")
+            zout.writestr(item, data)
+        zi = zipfile.ZipInfo("ramdisk/overlay.d/init.aurorax_tcp.rc")
+        zi.external_attr = 0o750 << 16
+        zout.writestr(zi, rc_content)
+    return out.getvalue()
+
+
+def build_tcp_module_zip_bytes(algo: str) -> bytes:
+    """Buat modul flashable Magisk / KernelSU / APatch pendamping agar TCP congestion 100% aktif di semua Android."""
+    algo = re.sub(r"[^a-z0-9_]", "", algo.lower()) or "bbr"
+    qdisc = "fq" if algo == "bbr" else "fq_codel"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(
+            "module.prop",
+            f"id=aurorax_tcp_{algo}\n"
+            f"name=AuroraX TCP Congestion ({algo.upper()})\n"
+            "version=v1.0\n"
+            "versionCode=1\n"
+            "author=AuroraX\n"
+            f"description=Set default TCP congestion control to {algo} ({qdisc}) on boot.\n",
+        )
+        z.writestr(
+            "service.sh",
+            "#!/system/bin/sh\n"
+            "while [ \"$(getprop sys.boot_completed)\" != \"1\" ]; do sleep 2; done\n"
+            "sleep 3\n"
+            f"if grep -qw \"{algo}\" /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then\n"
+            f"  echo \"{qdisc}\" > /proc/sys/net/core/default_qdisc 2>/dev/null || true\n"
+            f"  echo \"{algo}\" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true\n"
+            "fi\n",
+        )
+        z.writestr(
+            "META-INF/com/google/android/update-binary",
+            "#!/sbin/sh\n"
+            "OUTFD=$2; ZIPFILE=$3\n"
+            "ui_print() { echo \"ui_print $1\" > /proc/self/fd/$OUTFD; echo \"ui_print\" > /proc/self/fd/$OUTFD; }\n"
+            f"ui_print \"Installing AuroraX TCP Congestion ({algo.upper()})...\"\n"
+            "mkdir -p \"$MODPATH\"\n"
+            "unzip -o \"$ZIPFILE\" module.prop service.sh -d \"$MODPATH\" >/dev/null\n"
+            "chmod 0755 \"$MODPATH/service.sh\"\n"
+            "ui_print \"Done! Reboot to apply.\"\n",
+        )
+        z.writestr("META-INF/com/google/android/updater-script", "#MAGISK\n")
+    return buf.getvalue()
+
