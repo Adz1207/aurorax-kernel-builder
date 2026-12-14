@@ -508,7 +508,7 @@ jobs:
             fi
           done
           if [ "$MODE" = "folkpatch" ]; then
-            ./scripts/config --file out/.config --disable KALLSYMS_BASE_RELATIVE --disable KSU
+            ./scripts/config --file out/.config --disable KALLSYMS_BASE_RELATIVE --disable RANDOMIZE_BASE --disable RELOCATABLE --disable KSU
           fi
           if [ -f .aurorax_no_polly ]; then
             ./scripts/config --file out/.config --disable POLLY_CLANG
