@@ -918,12 +918,12 @@ def queue_worker():
 
 def send_qris_for_order(oid: str, username: str = ""):
     row = db.execute(
-        "SELECT user_id, chat_id, label, repo, branch, defconfig, image, mode, brand, amount, COALESCE(priority, 0) FROM orders_v3 WHERE order_id=?",
+        "SELECT user_id, chat_id, label, repo, branch, defconfig, image, mode, brand, amount, COALESCE(priority, 0), COALESCE(rom_info, '-') FROM orders_v3 WHERE order_id=?",
         (oid,),
     ).fetchone()
     if not row:
         return
-    uid, chat_id, label, repo, branch, defconfig, image, mode, brand, amt, prio = row
+    uid, chat_id, label, repo, branch, defconfig, image, mode, brand, amt, prio, rom_info = row
     if not username:
         try:
             username = bot.get_chat(chat_id).username or ""
@@ -960,6 +960,7 @@ def send_qris_for_order(oid: str, username: str = ""):
             caption=(
                 f"Order *#{oid}* siap diproses!\n"
                 f"Device: {label}\n"
+                f"ROM: `{rom_info[:80]}`\n"
                 f"Mode: *{mode.upper()}* | Jalur: *{prio_txt}*\n"
                 f"Brand: *{brand}*\n"
                 f"Total: *{fmt_coin(amt, strip_unique=True)}* (Transfer QRIS: *Rp{amt:,}*)\n"
@@ -2576,12 +2577,12 @@ def cb_admin_fixbuild(c):
         return
     act, oid = c.data.split(":", 1)
     row = db.execute(
-        "SELECT user_id, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, status FROM orders_v3 WHERE order_id=?",
+        "SELECT user_id, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, status, COALESCE(rom_info, '-') FROM orders_v3 WHERE order_id=?",
         (oid,),
     ).fetchone()
     if not row:
         return bot.answer_callback_query(c.id, f"Order #{oid} tidak ditemukan.", show_alert=True)
-    uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, status = row
+    uid, chat_id, codename, label, repo, branch, defconfig, image, mode, brand, status, rom_info = row
 
     if act == "fixbuild":
         kb = InlineKeyboardMarkup()
@@ -2595,6 +2596,7 @@ def cb_admin_fixbuild(c):
             c.message.chat.id,
             f"🔧 *Panel Perbaikan Error — Order #{oid}*\n\n"
             f"• Device: `{codename}` ({label})\n"
+            f"• ROM / Kernel Info: `{rom_info[:120]}`\n"
             f"• Repo: `{repo}`\n"
             f"• Branch: `{branch}`\n"
             f"• Defconfig: `{defconfig}`\n"
@@ -4670,6 +4672,62 @@ def pick_device(c):
     _show_rom_family_picker(c.message.chat.id, uid, codename, label, c.message.message_id)
 
 
+def apply_rom_compat_profile(st: dict, rom_detail: str):
+    """Simpan info Custom ROM & otomatis aktifkan EROFS di device_profile untuk ROM modern Android 14–16 (anti-bootloop)."""
+    detail = (rom_detail or "").strip()[:160]
+    if detail:
+        st["rom_info"] = detail
+    low = detail.lower()
+    needs_erofs = any(
+        k in low
+        for k in (
+            "infinity", "evox", "evolution", "crdroid", "rising", "pixelos",
+            "derpfest", "matrixx", "hyperos", "erofs", "openela",
+            "lineage 21", "lineage 22", "lineage 23", "lineage 24",
+            "los 21", "los 22", "los 23", "los 24",
+            "android 14", "android 15", "android 16", "a14", "a15", "a16",
+        )
+    )
+    if needs_erofs:
+        try:
+            prof = json.loads(st.get("device_profile") or "{}")
+            if not isinstance(prof, dict):
+                prof = {}
+        except Exception:
+            prof = {}
+        en = list(prof.get("enable_configs") or [])
+        for cfg in ("EROFS_FS", "EROFS_FS_XATTR", "EROFS_FS_POSIX_ACL", "EROFS_FS_SECURITY", "EROFS_FS_ZIP"):
+            if cfg not in en:
+                en.append(cfg)
+        prof["enable_configs"] = en
+        st["device_profile"] = json.dumps(prof, separators=(",", ":"))
+        st["erofs_auto"] = True
+
+
+def ask_rom_detail(chat_id: int, st: dict, msg_id: int = None):
+    rf = (st.get("rom_type") or "aosp").lower()
+    rom_lbl = ROM_TYPE_MAP.get(rf, ("ROM", ()))[0]
+    kb = InlineKeyboardMarkup()
+    if rf == "aosp":
+        kb.add(InlineKeyboardButton("⚡ Custom ROM A14–16 (InfinityX / EvoX / Lineage / crDroid)", callback_data="romdet:a14_16"))
+        kb.add(InlineKeyboardButton("📱 Custom ROM A11–13 (Lama / Non-EROFS)", callback_data="romdet:a11_13"))
+        kb.add(InlineKeyboardButton("✏️ Ketik Nama Custom ROM & Versi Kernel (Disarankan)", callback_data="romdet:custom"))
+    else:
+        kb.add(InlineKeyboardButton(f"📱 {rom_lbl} Bawaan (Sesuai Katalog)", callback_data="romdet:stock"))
+        kb.add(InlineKeyboardButton("✏️ Ketik Versi ROM & Kernel Stock (Disarankan)", callback_data="romdet:custom"))
+    kb.add(InlineKeyboardButton("⬅️ Pilih Keluarga ROM Lain", callback_data=f"dev:{st['codename']}"))
+    text = (
+        f"📱 *Device:* `{st['label']}` (`{rom_lbl}`)\n\n"
+        "🛡️ *Detail Custom ROM / Versi Android (Anti-Bootloop):*\n"
+        "Banyak Custom ROM Android 14–16 (seperti *Project Infinity X, Evolution X, crDroid, LineageOS 22–24, RisingOS*) wajib memakai *EROFS & BPF* — jika tidak sesuai bisa bootloop.\n\n"
+        "Pilih profil ROM Anda atau ketik nama ROM + versi kernel bawaan (contoh: `Project Infinity X 4.3 Android 16, 4.14.357`):"
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
 @bot.callback_query_handler(func=lambda c: c.data.startswith("devrom:"))
 def cb_pick_device_rom(c):
     uid = c.from_user.id
@@ -4696,8 +4754,8 @@ def cb_pick_device_rom(c):
             reply_markup=kb,
         )
     c_code, c_rf, label, repo, branch, defconfig, image, c_sha, c_prof, c_verified = row
-    user_state[uid] = {
-        "step": "pick_mode",
+    st = {
+        "step": "pick_rom_detail",
         "codename": c_code,
         "rom_type": c_rf,
         "rom_info": rom_lbl,
@@ -4708,14 +4766,53 @@ def cb_pick_device_rom(c):
         "image": image,
         "commit_sha": c_sha,
         "device_profile": nonempty_profile(c_prof),
+        "c_verified": bool(c_verified),
     }
+    user_state[uid] = st
     bot.answer_callback_query(c.id)
+    ask_rom_detail(c.message.chat.id, st, c.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("romdet:"))
+def cb_pick_rom_detail(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") != "pick_rom_detail":
+        return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
+    choice = c.data.split(":", 1)[1]
+    bot.answer_callback_query(c.id)
+    if choice == "custom":
+        st["step"] = "wait_catalog_rom_detail"
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"devrom:{st['codename']}:{st['rom_type']}"))
+        return bot.edit_message_text(
+            f"✏️ *Ketik Info Custom ROM & Versi Kernel (`{st['codename']}`)*\n\n"
+            "Contoh:\n"
+            "• `Project Infinity X 4.3 Android 16, 4.14.357-openela`\n"
+            "• `crDroid 11 Android 15, 4.19.325`\n"
+            "• `One UI 6.1 Android 14, 4.19.152`\n\n"
+            "_Tips: Anda bisa menyalin info persis dari Pengaturan → Tentang Ponsel → Versi Kernel atau hasil `/cekboot`._",
+            c.message.chat.id,
+            c.message.message_id,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+    if choice == "a14_16":
+        apply_rom_compat_profile(st, "AOSP Android 14-16 (EROFS / InfinityX / EvoX / Lineage)")
+    elif choice == "a11_13":
+        apply_rom_compat_profile(st, "AOSP Android 11-13")
+    else:
+        rom_lbl = ROM_TYPE_MAP.get(st.get("rom_type", ""), ("Stock ROM", ()))[0]
+        apply_rom_compat_profile(st, f"{rom_lbl} (Bawaan)")
+    st["step"] = "pick_mode"
     v_note = (
         "✅ *Status Katalog:* Terverifikasi Boot OK oleh pengguna."
-        if c_verified
+        if st.get("c_verified")
         else "⚠️ *Status Katalog: Belum diverifikasi* (belum ada laporan Boot OK untuk ROM ini). Wajib backup `boot.img` & uji dulu dengan `fastboot boot`!"
     )
-    ask_mode(c.message.chat.id, f"{label} [{rom_lbl}]", c.message.message_id, note=v_note)
+    if st.get("erofs_auto"):
+        v_note += "\n🛡️ *Auto-EROFS:* `CONFIG_EROFS_FS=y` otomatis diaktifkan untuk kompatibilitas ROM A14–16."
+    ask_mode(c.message.chat.id, f"{st['label']} [{st['rom_info'][:40]}]", c.message.message_id, note=v_note)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("reqdevrom:"))
@@ -5165,14 +5262,27 @@ def handle_text(msg):
             reply_markup=kb,
         )
 
+    if step == "wait_catalog_rom_detail":
+        apply_rom_compat_profile(st, txt)
+        st["step"] = "pick_mode"
+        v_note = (
+            "✅ *Status Katalog:* Terverifikasi Boot OK oleh pengguna."
+            if st.get("c_verified")
+            else "⚠️ *Status Katalog: Belum diverifikasi*. Wajib backup `boot.img` & uji dulu dengan `fastboot boot`!"
+        )
+        if st.get("erofs_auto"):
+            v_note += "\n🛡️ *Auto-EROFS:* `CONFIG_EROFS_FS=y` otomatis diaktifkan untuk kompatibilitas ROM A14–16."
+        return ask_mode(msg.chat.id, f"{st['label']} [{st['rom_info'][:40]}]", note=v_note)
+
     if step == "req_rom":
-        st["rom_info"] = txt[:160]
+        apply_rom_compat_profile(st, txt)
         if not st.get("kernel_ver") or st.get("kernel_ver") == "auto":
             m_kv = re.search(r"\b(4\.14|4\.19|5\.4)\b", txt)
             if m_kv:
                 st["kernel_ver"] = m_kv.group(1)
         st["step"] = "pick_mode"
-        return ask_mode(msg.chat.id, st["label"])
+        note = "🛡️ *Auto-EROFS:* `CONFIG_EROFS_FS=y` otomatis disiapkan untuk ROM A14–16." if st.get("erofs_auto") else ""
+        return ask_mode(msg.chat.id, st["label"], note=note)
 
     if step == "custom_brand_input":
         if not SAFE_BRAND.match(txt):
