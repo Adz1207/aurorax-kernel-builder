@@ -26,6 +26,19 @@ TG_API_ID = int(os.environ.get("TG_API_ID", "0") or "0")
 TG_API_HASH = os.environ.get("TG_API_HASH", "")
 MTPROTO_SESSION_PATH = os.environ.get("MTPROTO_SESSION_PATH", os.path.join(BOT_DIR, "mtproto_bot"))
 FCETOOL_BIN = os.environ.get("FCETOOL_BIN", "")
+DIGIFLAZZ_USERNAME = os.environ.get("DIGIFLAZZ_USERNAME", "").strip()
+DIGIFLAZZ_API_KEY = os.environ.get("DIGIFLAZZ_API_KEY", "").strip()
+DIGIFLAZZ_TESTING = os.environ.get("DIGIFLAZZ_TESTING", "0").strip().lower() in ("1", "true", "yes")
+DIGIFLAZZ_MARKUP_BASIC = int(os.environ.get("DIGIFLAZZ_MARKUP_BASIC", "1000") or "1000")
+DIGIFLAZZ_MARKUP_GAME = int(os.environ.get("DIGIFLAZZ_MARKUP_GAME", "2000") or "2000")
+DIGIFLAZZ_CATEGORIES = [
+    ("game", "🎮 Top-Up Game", ("games",), DIGIFLAZZ_MARKUP_GAME),
+    ("pulsa", "📱 Pulsa & Paket Data", ("pulsa", "data", "masa aktif", "paket sms & telpon"), DIGIFLAZZ_MARKUP_BASIC),
+    ("pln", "⚡ Token Listrik PLN", ("pln",), DIGIFLAZZ_MARKUP_BASIC),
+    ("ewallet", "💳 Top-Up E-Wallet", ("e-money",), DIGIFLAZZ_MARKUP_BASIC),
+    ("voucher", "🎟️ Voucher Digital", ("voucher", "streaming", "aktivasi voucher"), DIGIFLAZZ_MARKUP_GAME),
+]
+DIGIFLAZZ_CAT_MAP = {k: (lbl, raw_cats, mk) for k, lbl, raw_cats, mk in DIGIFLAZZ_CATEGORIES}
 
 PRICE_AURORA = 15000
 PRICE_CUSTOM_BRAND = 25000

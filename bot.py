@@ -102,6 +102,9 @@ from aurorax.config import (  # noqa: E402
     TCP_CONG_ALGOS,
     TCP_CONG_MAP,
     TCP_CONG_ALLOWED,
+    DIGIFLAZZ_TESTING,
+    DIGIFLAZZ_CATEGORIES,
+    DIGIFLAZZ_CAT_MAP,
     ROM_TYPES,
     ROM_TYPE_MAP,
     KERNEL_VERSIONS,
@@ -168,6 +171,7 @@ from aurorax.images import (  # noqa: E402
     patch_anykernel_tcp_zip,
     build_tcp_module_zip_bytes,
 )
+from aurorax import digiflazz as digi  # noqa: E402
 
 bot = telebot.TeleBot(BOT_TOKEN)
 user_state = {}
@@ -1097,6 +1101,7 @@ def build_main_menu(page: int = 0):
         kb.row(*btns[i : i + 2])
 
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
+    kb.add(InlineKeyboardButton("🛒 Toko Digital (Game, Pulsa, PLN, E-Wallet)", callback_data="tool:digi"))
     kb.add(InlineKeyboardButton("🎟️ Beli Voucher Masa Aktif Aurora Module", callback_data="tool:voucher"))
     kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU) - {fmt_coin(PRICE_AURORA)}", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - {fmt_coin(PRICE_SMALI)}", callback_data="tool:smali"))
@@ -1304,6 +1309,7 @@ def register_bot_commands():
             BotCommand("start", "⚡ Buka Menu Utama"),
             BotCommand("profile", "👤 Profil, Saldo & Referral"),
             BotCommand("myorders", "📦 Riwayat & Ambil Ulang File"),
+            BotCommand("toko", "🛒 Toko Digital (Game, Pulsa, PLN, E-Wallet)"),
             BotCommand("voucher", "🎟️ Beli Voucher Masa Aktif Aurora Module"),
             BotCommand("finasu", "🔥 FinaSU Built-in (GKI 5.10–6.12)"),
             BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
@@ -1896,6 +1902,445 @@ def cmd_voucher(msg):
     bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
 
 
+def build_digi_categories() -> tuple[str, InlineKeyboardMarkup]:
+    kb = InlineKeyboardMarkup()
+    if not digi.is_configured():
+        kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+        return (
+            "🛒 *Toko Digital AuroraX*\n\n"
+            "⏳ Katalog produk digital sedang dalam konfigurasi oleh admin.\n"
+            "Silakan coba lagi beberapa saat lagi.",
+            kb,
+        )
+    for key, lbl, _, _ in DIGIFLAZZ_CATEGORIES:
+        kb.add(InlineKeyboardButton(lbl, callback_data=f"digicat:{key}:0"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+    mode_note = "\n⚠️ _Mode Testing Digiflazz aktif._" if DIGIFLAZZ_TESTING else ""
+    text = (
+        "🛒 *Toko Digital AuroraX (Otomatis 24/7)*\n"
+        f"_Kurs: 1 Coin = Rp{COIN_IDR_RATE:,} • Proses instan via API Digiflazz_{mode_note}\n\n"
+        "Pilih kategori produk digital di bawah:"
+    )
+    return text, kb
+
+
+def _render_digi_brands(cat_key: str, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    cat_info = DIGIFLAZZ_CAT_MAP.get(cat_key)
+    cat_lbl = cat_info[0] if cat_info else cat_key
+    ok, brands, err = digi.get_brands_for_category(cat_key)
+    kb = InlineKeyboardMarkup()
+    if not ok:
+        kb.add(InlineKeyboardButton("⬅️ Kembali ke Kategori", callback_data="tool:digi"))
+        return f"❌ Gagal memuat daftar produk ({cat_lbl}): `{err}`", kb
+    if not brands:
+        kb.add(InlineKeyboardButton("⬅️ Kembali ke Kategori", callback_data="tool:digi"))
+        return f"Belum ada produk aktif pada kategori *{cat_lbl}* saat ini.", kb
+    per_page = 12
+    total_pages = max(1, (len(brands) + per_page - 1) // per_page)
+    page = max(0, min(page, total_pages - 1))
+    start = page * per_page
+    chunk = brands[start : start + per_page]
+    btns = [InlineKeyboardButton(b[:26], callback_data=f"digibr:{cat_key}:{start + i}:0") for i, b in enumerate(chunk)]
+    for i in range(0, len(btns), 2):
+        kb.row(*btns[i : i + 2])
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"digicat:{cat_key}:{page - 1}"))
+        nav.append(InlineKeyboardButton(f"📄 {page + 1}/{total_pages}", callback_data="noop"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"digicat:{cat_key}:{page + 1}"))
+        kb.row(*nav)
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Kategori", callback_data="tool:digi"))
+    return f"🛒 *{cat_lbl}*\nPilih brand / operator ({len(brands)} tersedia):", kb
+
+
+def _render_digi_products(cat_key: str, brand_idx: int, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    ok, brands, err = digi.get_brands_for_category(cat_key)
+    kb = InlineKeyboardMarkup()
+    if not ok or brand_idx < 0 or brand_idx >= len(brands):
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"digicat:{cat_key}:0"))
+        return f"Brand tidak ditemukan ({err or 'coba refresh'}).", kb
+    brand = brands[brand_idx]
+    ok2, prods, err2 = digi.get_products_for_brand(cat_key, brand)
+    if not ok2 or not prods:
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"digicat:{cat_key}:0"))
+        return f"Tidak ada produk aktif untuk *{brand}* ({err2}).", kb
+    per_page = 8
+    total_pages = max(1, (len(prods) + per_page - 1) // per_page)
+    page = max(0, min(page, total_pages - 1))
+    start = page * per_page
+    chunk = prods[start : start + per_page]
+    for it in chunk:
+        sku = it["sku"]
+        if len(f"digisku:{sku}") > 64:
+            continue
+        nm = it["name"][:34]
+        kb.add(InlineKeyboardButton(f"{nm} — {fmt_coin(it['sell_price'])}", callback_data=f"digisku:{sku}"))
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"digibr:{cat_key}:{brand_idx}:{page - 1}"))
+        nav.append(InlineKeyboardButton(f"📄 {page + 1}/{total_pages}", callback_data="noop"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"digibr:{cat_key}:{brand_idx}:{page + 1}"))
+        kb.row(*nav)
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Daftar Brand", callback_data=f"digicat:{cat_key}:0"))
+    return (
+        f"🛒 *{brand}*\n"
+        f"_Menampilkan {len(prods)} produk aktif (1 Coin = Rp{COIN_IDR_RATE:,})._\n\n"
+        "Pilih nominal / paket yang ingin dibeli:",
+        kb,
+    )
+
+
+def _auto_refund_digi_order(oid: str, reason: str):
+    row = db.execute(
+        "SELECT user_id, chat_id, product_name, customer_no, buy_price, amount, pay_method, status FROM digi_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return
+    uid, chat_id, pname, cno, buy_price, amt, pay_method, _ = row
+    base_amt = (amt // 1000) * 1000 if (pay_method == "QRIS" and amt >= 1000) else amt
+    with wallet_lock:
+        db.execute("BEGIN IMMEDIATE")
+        cur = db.execute(
+            "UPDATE digi_orders SET status='refunded', digi_msg=? WHERE order_id=? AND status IN ('paid','processing')",
+            (reason[:200], oid),
+        )
+        if cur.rowcount != 1:
+            db.rollback()
+            return
+        db.commit()
+
+    sp_row = db.execute("SELECT stars, charge_id FROM star_payments WHERE order_id=?", (oid,)).fetchone()
+    ref_txt = ""
+    if sp_row:
+        stars_cnt, charge_id = sp_row
+        try:
+            bot.refund_star_payment(uid, charge_id)
+            ref_txt = f"Sebanyak *{stars_cnt} ⭐ Telegram Stars* otomatis dikembalikan."
+        except Exception:
+            add_balance(uid, base_amt)
+            ref_txt = f"Dana *{fmt_coin(base_amt)}* (`Rp{base_amt:,}`) dikembalikan ke *Coin Wallet* Anda."
+    else:
+        add_balance(uid, base_amt)
+        ref_txt = f"Dana *🪙 {fmt_coin(base_amt)}* (`Rp{base_amt:,}`) otomatis dikembalikan ke *Coin Wallet* Anda (Saldo: *🪙 {fmt_coin(get_balance(uid))}*)."
+    safe_p = pname.replace("`", "'")
+    safe_r = reason.replace("`", "'")[:140]
+    try:
+        bot.send_message(
+            chat_id,
+            f"❌ *Transaksi Digital Gagal — Order #{oid}*\n\n"
+            f"• Produk: `{safe_p}`\n"
+            f"• Tujuan: `{cno}`\n"
+            f"• Keterangan: `{safe_r}`\n\n"
+            f"💸 {ref_txt}",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+    try:
+        bot.send_message(ADMIN_ID, f"[DIGIFLAZZ GAGAL + AUTO-REFUND] Order #{oid} | {pname} ({cno}) | User {uid} | Reason: {reason[:120]}")
+    except Exception:
+        pass
+
+
+def _finish_digi_success(oid: str, sn: str, msg_txt: str):
+    row = db.execute(
+        "SELECT user_id, chat_id, product_name, customer_no, amount, status FROM digi_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return
+    uid, chat_id, pname, cno, amt, _ = row
+    with wallet_lock:
+        db.execute("BEGIN IMMEDIATE")
+        cur = db.execute(
+            "UPDATE digi_orders SET status='done', sn=?, digi_msg=? WHERE order_id=? AND status IN ('paid','processing')",
+            (sn[:250], msg_txt[:200], oid),
+        )
+        if cur.rowcount != 1:
+            db.rollback()
+            return
+        db.commit()
+    safe_p = pname.replace("`", "'")
+    safe_sn = (sn or "Transaksi sukses").replace("`", "'")
+    try:
+        bot.send_message(
+            chat_id,
+            f"✅ *Transaksi Digital SUKSES — Order #{oid}*\n\n"
+            f"• Produk: `{safe_p}`\n"
+            f"• Tujuan: `{cno}`\n"
+            f"• SN / Kode / Token:\n`{safe_sn}`\n\n"
+            "Terima kasih telah bertransaksi di *AuroraX Digital Store*! ⚡",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+    try:
+        bot.send_message(ADMIN_ID, f"✅ [DIGIFLAZZ SUKSES] Order #{oid} | {pname} | Tujuan: {cno} | User {uid} | SN: {sn[:80]}")
+    except Exception:
+        pass
+    try:
+        post_channel_testi(
+            "🛒 TRANSAKSI DIGITAL SUKSES!",
+            oid,
+            uid,
+            f"{pname}",
+            "Sukses & SN terkirim otomatis ⚡",
+        )
+    except Exception:
+        pass
+
+
+def execute_digi_order(oid: str, is_recheck: bool = False):
+    """Jalankan transaksi Digiflazz + polling otomatis bila status masih Pending."""
+    def _worker():
+        row = db.execute(
+            "SELECT user_id, chat_id, sku, product_name, customer_no, status FROM digi_orders WHERE order_id=?",
+            (oid,),
+        ).fetchone()
+        if not row:
+            return
+        uid, chat_id, sku, pname, cno, status = row
+        if status not in ("paid", "processing"):
+            return
+        if status == "paid":
+            db.execute("UPDATE digi_orders SET status='processing' WHERE order_id=?", (oid,))
+            db.commit()
+        _, res = digi.create_or_check_transaction(oid, sku, cno)
+        st_lbl = (res.get("status") or "Pending").strip().lower()
+        sn = res.get("sn") or ""
+        dmsg = res.get("message") or ""
+        if st_lbl == "sukses":
+            return _finish_digi_success(oid, sn, dmsg)
+        if st_lbl == "gagal":
+            return _auto_refund_digi_order(oid, dmsg or f"RC {res.get('rc', '')}")
+
+        if not is_recheck:
+            try:
+                bot.send_message(
+                    chat_id,
+                    f"⏳ Order *#{oid}* (`{pname.replace('`', '')}`) sedang diproses provider (`Pending`).\n"
+                    "Bot akan otomatis mengirim *SN / Token* ke sini begitu selesai.",
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
+
+        for delay in (12, 20, 30, 45, 60):
+            time.sleep(delay)
+            cur_st = db.execute("SELECT status FROM digi_orders WHERE order_id=?", (oid,)).fetchone()
+            if not cur_st or cur_st[0] != "processing":
+                return
+            _, res2 = digi.create_or_check_transaction(oid, sku, cno)
+            st2 = (res2.get("status") or "Pending").strip().lower()
+            if st2 == "sukses":
+                return _finish_digi_success(oid, res2.get("sn") or "", res2.get("message") or "")
+            if st2 == "gagal":
+                return _auto_refund_digi_order(oid, res2.get("message") or f"RC {res2.get('rc', '')}")
+
+        kb = InlineKeyboardMarkup()
+        kb.row(
+            InlineKeyboardButton("🔄 Cek Status Ulang", callback_data=f"dgadm:recheck:{oid}"),
+            InlineKeyboardButton("💸 Refund ke User", callback_data=f"refund:digi:{oid}"),
+        )
+        try:
+            bot.send_message(
+                ADMIN_ID,
+                f"⏳ [DIGIFLAZZ MASIH PENDING] Order #{oid}\n"
+                f"Produk: {pname} | Tujuan: {cno} | User: {uid}\n"
+                "Cek dashboard Digiflazz atau klik Cek Status Ulang di bawah.",
+                reply_markup=kb,
+            )
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def create_digi_order_and_invoice(uid: int, chat_id: int, prod: dict, customer_no: str):
+    sell_price = int(prod["sell_price"])
+    buy_price = int(prod["buy_price"])
+    qris_amt = with_unique_code(sell_price)
+    oid = f"DG{int(time.time()) % 100000}"
+    if db.execute("SELECT 1 FROM digi_orders WHERE order_id=?", (oid,)).fetchone():
+        oid = f"DG{int(time.time()) % 100000}{random.randint(10, 99)}"
+    db.execute(
+        """INSERT INTO digi_orders(
+            order_id, user_id, chat_id, sku, product_name, category, brand, customer_no,
+            buy_price, amount, pay_method, status, sn, digi_msg, created_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (oid, uid, chat_id, prod["sku"], prod["name"], prod["cat_key"], prod["brand"], customer_no, buy_price, qris_amt, "", "waiting_payment", "", "", int(time.time())),
+    )
+    db.commit()
+    user_state[uid] = {"step": "wait_digi_proof", "order_id": oid}
+    bal = get_balance(uid)
+    stars = idr_to_stars(sell_price)
+    kb = InlineKeyboardMarkup()
+    if bal >= sell_price:
+        kb.add(InlineKeyboardButton(f"🪙 Bayar Instan Pakai Coin ({fmt_coin(sell_price)})", callback_data=f"paybal:digi:{oid}"))
+    kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:digi:{oid}"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Toko Digital", callback_data="tool:digi"))
+    safe_nm = prod["name"].replace("`", "'")
+    caption = (
+        f"🛒 *Invoice Toko Digital — #{oid}*\n\n"
+        f"• Produk: `{safe_nm}` (`{prod['brand']}`)\n"
+        f"• Tujuan / ID: `{customer_no}`\n"
+        f"• Total Coin Wallet: *{fmt_coin(sell_price)}* (Saldo Anda: `{fmt_coin(bal)}`)\n"
+        f"• Total Transfer QRIS (kode unik): *Rp{qris_amt:,}*\n"
+        f"• Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
+        "⚠️ Jika bayar via QRIS, transfer *persis sampai 3 digit terakhir* lalu kirim bukti foto (atau klik *Bayar Coin / Stars* untuk proses instan otomatis)."
+    )
+    with open(QRIS_PATH, "rb") as q:
+        bot.send_photo(chat_id, q, caption=caption, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.message_handler(commands=["toko"])
+def cmd_toko(msg):
+    user_state.pop(msg.from_user.id, None)
+    text, kb = build_digi_categories()
+    bot.send_message(msg.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:digi")
+def cb_digi_menu(c):
+    user_state.pop(c.from_user.id, None)
+    text, kb = build_digi_categories()
+    bot.answer_callback_query(c.id)
+    try:
+        bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+    except Exception:
+        bot.send_message(c.message.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("digicat:"))
+def cb_digi_cat(c):
+    parts = c.data.split(":")
+    if len(parts) != 3:
+        return
+    cat_key, page = parts[1], int(parts[2])
+    bot.answer_callback_query(c.id, "Memuat daftar brand...")
+    text, kb = _render_digi_brands(cat_key, page)
+    try:
+        bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+    except Exception:
+        bot.send_message(c.message.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("digibr:"))
+def cb_digi_brand(c):
+    parts = c.data.split(":")
+    if len(parts) != 4:
+        return
+    cat_key, bidx, page = parts[1], int(parts[2]), int(parts[3])
+    bot.answer_callback_query(c.id)
+    text, kb = _render_digi_products(cat_key, bidx, page)
+    try:
+        bot.edit_message_text(text, c.message.chat.id, c.message.message_id, parse_mode="Markdown", reply_markup=kb)
+    except Exception:
+        bot.send_message(c.message.chat.id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("digisku:"))
+def cb_digi_sku(c):
+    uid = c.from_user.id
+    sku = c.data.split(":", 1)[1]
+    prod = digi.get_product_by_sku(sku)
+    if not prod:
+        return bot.answer_callback_query(c.id, "Produk sedang tidak tersedia / stok kosong.", show_alert=True)
+    user_state[uid] = {"step": "wait_digi_target", "sku": sku}
+    cat = prod["cat_key"]
+    if cat == "game":
+        hint = "Ketik *User ID Game* tujuan (untuk Mobile Legends gabungkan `UserID+ZoneID` tanpa spasi, contoh: `123456789012`):"
+    elif cat == "pln":
+        hint = "Ketik *Nomor Meter / ID Pelanggan PLN* tujuan (contoh: `14123456789`):"
+    else:
+        hint = "Ketik *Nomor HP / Tujuan* (contoh: `081234567890`):"
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Batal", callback_data=f"digicat:{cat}:0"))
+    bot.answer_callback_query(c.id)
+    safe_nm = prod["name"].replace("`", "'")
+    bot.edit_message_text(
+        f"🛒 *Konfirmasi Produk*\n\n"
+        f"• Produk: `{safe_nm}` (`{prod['brand']}`)\n"
+        f"• Harga: *🪙 {fmt_coin(prod['sell_price'])}* (`Rp{prod['sell_price']:,}`)\n\n"
+        f"{hint}",
+        c.message.chat.id,
+        c.message.message_id,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("dgadm:"))
+def cb_digi_admin(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    parts = c.data.split(":")
+    if len(parts) != 3:
+        return
+    _, act, oid = parts
+    row = db.execute("SELECT user_id, chat_id, product_name, customer_no, amount, status FROM digi_orders WHERE order_id=?", (oid,)).fetchone()
+    if not row:
+        return bot.answer_callback_query(c.id, "Order digital tidak ditemukan.", show_alert=True)
+    uid, chat_id, pname, cno, amt, status = row
+    if act == "recheck":
+        bot.answer_callback_query(c.id, f"Mengecek ulang status #{oid} ke Digiflazz...")
+        return execute_digi_order(oid, is_recheck=True)
+    if status != "waiting_verify":
+        return bot.answer_callback_query(c.id, f"Order sudah diproses (status: {status}).", show_alert=True)
+    if act == "no":
+        db.execute("UPDATE digi_orders SET status='rejected' WHERE order_id=?", (oid,))
+        db.commit()
+        bot.send_message(chat_id, f"❌ Pembayaran Order Digital *#{oid}* ditolak admin.", parse_mode="Markdown")
+        return bot.edit_message_caption(f"Order Digital #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
+    db.execute("UPDATE digi_orders SET status='paid' WHERE order_id=?", (oid,))
+    db.commit()
+    bot.answer_callback_query(c.id, f"Order #{oid} APPROVED — menembak API Digiflazz...")
+    bot.edit_message_caption(f"Order Digital #{oid} APPROVED → proses ke Digiflazz...", c.message.chat.id, c.message.message_id)
+    execute_digi_order(oid)
+
+
+@bot.message_handler(commands=["digisaldo"])
+def cmd_digi_saldo(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    ok, dep, err = digi.check_deposit()
+    if not ok:
+        return bot.reply_to(msg, f"❌ Gagal cek saldo Digiflazz: `{err}`", parse_mode="Markdown")
+    mode = "TESTING (Dev)" if DIGIFLAZZ_TESTING else "PRODUCTION (Live)"
+    bot.reply_to(
+        msg,
+        f"💳 *Saldo Deposit Digiflazz*\n\n"
+        f"• Mode API: `{mode}`\n"
+        f"• Sisa Deposit: *Rp{dep:,}* (`{fmt_coin(dep)}`)",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(commands=["digisync"])
+def cmd_digi_sync(msg):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    wait_m = bot.reply_to(msg, "🔄 Menyinkronkan daftar produk & harga terbaru dari Digiflazz...")
+    ok, items, err = digi.fetch_pricelist(force=True)
+    if not ok:
+        return bot.edit_message_text(f"❌ Gagal sync Digiflazz: `{err}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+    counts = {}
+    for it in items:
+        counts[it["cat_key"]] = counts.get(it["cat_key"], 0) + 1
+    lines = [f"• {lbl}: `{counts.get(k, 0)}` produk" for k, lbl, _, _ in DIGIFLAZZ_CATEGORIES]
+    bot.edit_message_text(
+        f"✅ *Sync Digiflazz Selesai!* Total `{len(items)}` produk aktif:\n\n" + "\n".join(lines),
+        wait_m.chat.id,
+        wait_m.message_id,
+        parse_mode="Markdown",
+    )
+
+
 @bot.callback_query_handler(func=lambda c: c.data == "tool:voucher")
 def cb_voucher_menu(c):
     user_state.pop(c.from_user.id, None)
@@ -2041,6 +2486,7 @@ def cb_pay_stars(c):
         "extract": ("extract_orders", f"Extract Partisi ROM #{oid}", "Ekstrak partisi boot/init_boot/vbmeta dari ROM ZIP."),
         "brand": ("brand_orders", f"Custom Brand GKI #{oid}", "Generator modul ZIP Custom Brand GKI 5.10-6.12."),
         "voucher": ("voucher_orders", f"Voucher Aurora Module #{oid}", "Voucher masa aktif Aurora Module."),
+        "digi": ("digi_orders", f"Produk Digital #{oid}", "Transaksi otomatis produk digital AuroraX."),
     }
     if kind not in tbl_meta:
         return bot.answer_callback_query(c.id, "Jenis order tidak dikenal.")
@@ -2085,7 +2531,7 @@ def on_pre_checkout(q):
         if len(parts) != 3 or parts[0] != "stars":
             return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Payload pembayaran tidak valid.")
         _, kind, oid = parts
-        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "voucher": "voucher_orders"}
+        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
         tbl = tbl_map.get(kind)
         if not tbl:
             return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Jenis order tidak dikenal.")
@@ -2141,7 +2587,7 @@ def on_successful_stars_payment(msg):
         if len(parts) != 3 or parts[0] != "stars":
             return _emergency_refund_stars("Payload invoice tidak valid")
         _, kind, oid = parts
-        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "voucher": "voucher_orders"}
+        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
         tbl = tbl_map.get(kind)
         if not tbl:
             return _emergency_refund_stars(f"Jenis order tidak dikenal ({kind})", oid)
@@ -2219,6 +2665,11 @@ def on_successful_stars_payment(msg):
                 parse_mode="Markdown",
             )
             notify_owner_voucher_paid(oid, pay_method=f"Telegram Stars ({stars_paid} ⭐)")
+        elif kind == "digi":
+            db.execute("UPDATE digi_orders SET pay_method=? WHERE order_id=?", (f"Telegram Stars ({stars_paid} ⭐)", oid))
+            db.commit()
+            bot.send_message(chat_id, f"⭐ Pembayaran *{stars_paid} Stars* diterima! Memproses Order Digital *#{oid}* secara otomatis...", parse_mode="Markdown")
+            execute_digi_order(oid)
     except Exception as e:
         try:
             db.rollback()
@@ -2295,6 +2746,29 @@ def pay_with_balance(c):
             parse_mode="Markdown",
         )
         notify_owner_voucher_paid(oid, pay_method="Saldo Wallet")
+    elif kind == "digi":
+        row = db.execute(
+            "SELECT user_id, chat_id, sku, product_name, customer_no, amount, status FROM digi_orders WHERE order_id=?",
+            (oid,),
+        ).fetchone()
+        if not row or row[0] != uid or row[6] != "waiting_payment":
+            return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
+        _, chat_id, sku, pname, cno, amt, _ = row
+        prod = digi.get_product_by_sku(sku)
+        sell_price = int(prod["sell_price"]) if prod else ((amt // 1000) * 1000)
+        ok_pay, err_pay = atomic_charge_order("digi_orders", oid, uid, sell_price, next_status="paid")
+        if not ok_pay:
+            return bot.answer_callback_query(c.id, err_pay, show_alert=True)
+        db.execute("UPDATE digi_orders SET pay_method='Coin Wallet' WHERE order_id=?", (oid,))
+        db.commit()
+        user_state.pop(uid, None)
+        bot.answer_callback_query(c.id, f"Dibayar pakai Coin ({fmt_coin(sell_price)})!")
+        bot.send_message(
+            chat_id,
+            f"✅ Pembayaran Coin Wallet (*{fmt_coin(sell_price)}*) diterima! Memproses Order Digital *#{oid}* ke server...",
+            parse_mode="Markdown",
+        )
+        execute_digi_order(oid)
     elif kind == "smali":
         row = db.execute(
             "SELECT user_id, chat_id, jar_source, api, patches, amount, status FROM smali_orders WHERE order_id=?",
@@ -2374,11 +2848,11 @@ def cb_admin_refund(c):
     if c.from_user.id != ADMIN_ID:
         return
     _, kind, oid = c.data.split(":")
-    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "voucher": "voucher_orders"}
+    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
     tbl = tbl_map.get(kind)
     if not tbl:
         return bot.answer_callback_query(c.id, "Jenis order tidak dikenal.")
-    refundable = ("paid", "queued", "building", "patching", "extracting", "quota_hold", "quota_wait", "failed", "bootloop")
+    refundable = ("paid", "queued", "building", "patching", "extracting", "processing", "quota_hold", "quota_wait", "failed", "bootloop")
     # 1. Klaim status 'refund_pending' secara atomik & simpan status sebelumnya agar bisa dikembalikan bila API gagal
     with wallet_lock:
         db.execute("BEGIN IMMEDIATE")
@@ -5028,6 +5502,17 @@ def handle_text(msg):
             bot.reply_to(msg, f"Parameter tersimpan, tapi {info}")
         return
 
+    if step == "wait_digi_target":
+        target = txt.strip().replace(" ", "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{4,40}", target):
+            return bot.reply_to(msg, "Format nomor tujuan / ID game tidak valid. Gunakan 4–40 karakter huruf/angka tanpa spasi.")
+        prod = digi.get_product_by_sku(st.get("sku", ""))
+        if not prod:
+            user_state.pop(uid, None)
+            return bot.reply_to(msg, "Produk sedang tidak tersedia. Silakan pilih produk lain di `/toko`.", parse_mode="Markdown")
+        user_state.pop(uid, None)
+        return create_digi_order_and_invoice(uid, msg.chat.id, prod, target)
+
     if step == "wait_voucher_qty":
         if not is_voucher_admin(msg.from_user.username or ""):
             user_state.pop(uid, None)
@@ -5335,6 +5820,26 @@ def recv_proof(msg):
         )
         bot.send_photo(ADMIN_ID, msg.photo[-1].file_id, caption=f"Bukti Top-Up #{tid}\nUser: {uid}\nNominal: Rp{row[0]:,}", reply_markup=kb)
         return bot.reply_to(msg, f"Bukti Top-Up #{tid} diterima. Menunggu verifikasi admin.")
+    if st.get("step") == "wait_digi_proof":
+        oid = st["order_id"]
+        user_state.pop(uid, None)
+        row = db.execute("SELECT product_name, customer_no, amount, status FROM digi_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[3] != "waiting_payment":
+            return
+        db.execute("UPDATE digi_orders SET status='waiting_verify', pay_method='QRIS' WHERE order_id=?", (oid,))
+        db.commit()
+        kb = InlineKeyboardMarkup()
+        kb.row(
+            InlineKeyboardButton("✅ Approve & Proses Digiflazz", callback_data=f"dgadm:ok:{oid}"),
+            InlineKeyboardButton("❌ Tolak", callback_data=f"dgadm:no:{oid}"),
+        )
+        bot.send_photo(
+            ADMIN_ID,
+            msg.photo[-1].file_id,
+            caption=f"Bukti Bayar Toko Digital #{oid}\nUser: {uid}\nProduk: {row[0]}\nTujuan: {row[1]}\nTotal QRIS: Rp{row[2]:,}",
+            reply_markup=kb,
+        )
+        return bot.reply_to(msg, f"✅ Bukti transfer Order Digital *#{oid}* diterima. Menunggu verifikasi admin.", parse_mode="Markdown")
     if st.get("step") == "wait_voucher_proof":
         oid = st["order_id"]
         user_state.pop(uid, None)

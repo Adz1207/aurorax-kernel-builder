@@ -86,6 +86,25 @@ db.execute(
     )"""
 )
 db.execute(
+    """CREATE TABLE IF NOT EXISTS digi_orders(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        chat_id INT,
+        sku TEXT,
+        product_name TEXT,
+        category TEXT,
+        brand TEXT,
+        customer_no TEXT,
+        buy_price INT,
+        amount INT,
+        pay_method TEXT DEFAULT '',
+        status TEXT,
+        sn TEXT DEFAULT '',
+        digi_msg TEXT DEFAULT '',
+        created_at INT DEFAULT 0
+    )"""
+)
+db.execute(
     """CREATE TABLE IF NOT EXISTS extract_orders(
         order_id TEXT PRIMARY KEY,
         user_id INT,
