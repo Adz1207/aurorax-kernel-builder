@@ -267,6 +267,8 @@ for _alter_sql in (
     "ALTER TABLE catalog_rom ADD COLUMN verified INT DEFAULT 0",
     "ALTER TABLE wallets ADD COLUMN ref_earned INT DEFAULT 0",
     "ALTER TABLE gki_finasu_orders ADD COLUMN su_variant TEXT DEFAULT 'finasu'",
+    "ALTER TABLE gki_finasu_orders ADD COLUMN output_fmt TEXT DEFAULT 'zip'",
+    "ALTER TABLE gki_finasu_orders ADD COLUMN boot_source TEXT DEFAULT ''",
     "ALTER TABLE orders_v3 ADD COLUMN output_fmt TEXT DEFAULT 'zip'",
     "ALTER TABLE orders_v3 ADD COLUMN boot_source TEXT DEFAULT ''",
 ):

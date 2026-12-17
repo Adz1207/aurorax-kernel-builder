@@ -541,7 +541,15 @@ def trigger_gh_smali(oid: str, chat_id: int, jar_source: str, api: int, patches:
     return r.status_code == 204, r.status_code
 
 
-def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str, su_variant: str = "finasu") -> tuple[bool, int]:
+def trigger_gh_gki_finasu(
+    oid: str,
+    chat_id: int,
+    gki_branch: str,
+    brand: str,
+    su_variant: str = "finasu",
+    output_fmt: str = "zip",
+    boot_source: str = "",
+) -> tuple[bool, int]:
     arch_chat, arch_topic = get_archive_target("gki")
     su_variant = su_variant if su_variant in GKI_SU_LABELS else "finasu"
     r = requests.post(
@@ -561,6 +569,8 @@ def trigger_gh_gki_finasu(oid: str, chat_id: int, gki_branch: str, brand: str, s
                 "archive_chat_id": arch_chat,
                 "archive_topic_id": arch_topic,
                 "testi_chat_id": get_fsub_config()[0],
+                "output_fmt": (output_fmt or "zip").strip().lower(),
+                "boot_source": (boot_source or "").strip(),
             },
         },
         timeout=15,
@@ -794,12 +804,12 @@ def start_smali_order(oid: str, override_quota: bool = False) -> tuple[bool, str
 
 def start_gki_finasu_order(oid: str, override_quota: bool = False) -> tuple[bool, str]:
     row = db.execute(
-        "SELECT user_id, chat_id, gki_branch, brand, COALESCE(su_variant, 'finasu') FROM gki_finasu_orders WHERE order_id=?",
+        "SELECT user_id, chat_id, gki_branch, brand, COALESCE(su_variant, 'finasu'), COALESCE(output_fmt, 'zip'), COALESCE(boot_source, '') FROM gki_finasu_orders WHERE order_id=?",
         (oid,),
     ).fetchone()
     if not row:
         return False, "not_found"
-    uid, chat_id, gki_branch, brand, su_variant = row
+    uid, chat_id, gki_branch, brand, su_variant, output_fmt, boot_source = row
     su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
     if not override_quota:
         q_ok, reason, *_ = check_quota(EST_MIN_GKI)
@@ -808,7 +818,15 @@ def start_gki_finasu_order(oid: str, override_quota: bool = False) -> tuple[bool
             db.commit()
             notify_admin_quota_exceeded("gki", oid, uid, f"{su_lbl} | {gki_branch} | {brand}", EST_MIN_GKI, reason)
             return True, "quota_hold"
-    ok, code = trigger_gh_gki_finasu(oid, chat_id, gki_branch, brand, su_variant=su_variant)
+    ok, code = trigger_gh_gki_finasu(
+        oid,
+        chat_id,
+        gki_branch,
+        brand,
+        su_variant=su_variant,
+        output_fmt=output_fmt,
+        boot_source=boot_source,
+    )
     if ok:
         record_gh_usage("gki", oid, EST_MIN_GKI)
         db.execute("UPDATE gki_finasu_orders SET status='building' WHERE order_id=?", (oid,))
@@ -4022,9 +4040,9 @@ def ask_gki_su_variant(chat_id: int, msg_id: int = None):
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     text = (
         "🔥 *GKI Built-in Root — Khusus Kernel GKI 5.10–6.12*\n"
-        "_Compile kernel AOSP GKI resmi (5.10 / 5.15 / 6.1 / 6.6 / 6.12) dengan SU Built-in + output AnyKernel3 ZIP siap flash._\n\n"
+        "_Compile kernel AOSP GKI resmi (5.10 / 5.15 / 6.1 / 6.6 / 6.12) dengan SU Built-in + output AnyKernel3 ZIP / opsi Odin .tar siap flash._\n\n"
         "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung OneUI, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.10`–`6.12`.\n"
-        f"• Harga: Brand *AuroraX* `{fmt_coin(PRICE_AURORA)}` | *Custom Brand* `{fmt_coin(PRICE_CUSTOM_BRAND)}`.\n\n"
+        f"• Harga: Brand *AuroraX* `{fmt_coin(PRICE_AURORA)}` | *Custom Brand* `{fmt_coin(PRICE_CUSTOM_BRAND)}` | Opsi *Odin .tar*: `+{fmt_coin(PRICE_ODIN_TAR)}`.\n\n"
         "Pilih *varian SU Built-in* yang diinginkan:"
     )
     if msg_id:
@@ -4065,14 +4083,53 @@ def ask_gki_finasu_brand(chat_id: int, msg_id: int, gki_branch: str, su_variant:
     )
 
 
-def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: str, base_amt: int, username: str = "", su_variant: str = "finasu"):
+def ask_gki_output_format(chat_id: int, st: dict, msg_id: int = None):
+    su_lbl = GKI_SU_LABELS.get(st.get("su_variant", "finasu"), "FinaSU")
+    base = st.get("brand_base_amount", PRICE_AURORA)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"📦 AnyKernel3 .zip (Standar) — {fmt_coin(base)}", callback_data="gkiout:zip"))
+    kb.add(InlineKeyboardButton(f"📲 Odin .tar Siap Flash (+{fmt_coin(PRICE_ODIN_TAR)}) — {fmt_coin(base + PRICE_ODIN_TAR)}", callback_data="gkiout:tar"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"gkibr:{st['gki_branch']}"))
+    text = (
+        f"Target: *GKI {su_lbl} Built-in* (`{st['gki_branch']}`)\n"
+        f"Brand: *{st['brand']}*\n\n"
+        "📦 *Pilih Format Output Kernel:*\n"
+        "• *AnyKernel3 .zip* — flash lewat TWRP / Kernel Flasher (Xiaomi, POCO, OnePlus, dll.).\n"
+        f"• *Odin .tar* (`+{fmt_coin(PRICE_ODIN_TAR)}`) — khusus Samsung / Odin: auto-repack kernel GKI ke `boot.img` stock Anda menjadi `.tar` siap flash di slot *AP* Odin (tetap dapat `.zip` cadangan).\n\n"
+        "_Untuk opsi Odin .tar, Anda akan diminta kirim boot.img / boot.img.lz4 bawaan HP._"
+    )
+    if msg_id:
+        try:
+            bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+        except Exception:
+            bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+def finalize_gki_finasu_order(
+    uid: int,
+    chat_id: int,
+    gki_branch: str,
+    brand: str,
+    base_amt: int,
+    username: str = "",
+    su_variant: str = "finasu",
+    output_fmt: str = "zip",
+    boot_source: str = "",
+):
     su_variant = su_variant if su_variant in GKI_SU_LABELS else "finasu"
     su_lbl = GKI_SU_LABELS[su_variant]
+    output_fmt = (output_fmt or "zip").strip().lower()
+    if output_fmt not in ("zip", "tar"):
+        output_fmt = "zip"
+    boot_source = (boot_source or "").strip()
+    out_lbl = "Odin .tar + AnyKernel3 .zip" if output_fmt == "tar" else "AnyKernel3 .zip"
     oid = f"GF{int(time.time()) % 100000}"
     amt = with_unique_code(base_amt)
     db.execute(
-        "INSERT INTO gki_finasu_orders(order_id, user_id, chat_id, gki_branch, brand, amount, status, su_variant) VALUES (?,?,?,?,?,?,?,?)",
-        (oid, uid, chat_id, gki_branch, brand, amt, "waiting_payment", su_variant),
+        "INSERT INTO gki_finasu_orders(order_id, user_id, chat_id, gki_branch, brand, amount, status, su_variant, output_fmt, boot_source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (oid, uid, chat_id, gki_branch, brand, amt, "waiting_payment", su_variant, output_fmt, boot_source),
     )
     db.commit()
     if is_free_tester(username):
@@ -4083,7 +4140,7 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
         if ok:
             return bot.send_message(
                 chat_id,
-                f"Mode Uji Coba (Gratis) aktif untuk `@{username}`!\nOrder GKI {su_lbl} Built-in *#{oid}* (`{gki_branch}` | `{brand}`) mulai di-build (±12–16 menit).",
+                f"Mode Uji Coba (Gratis) aktif untuk `@{username}`!\nOrder GKI {su_lbl} Built-in *#{oid}* (`{gki_branch}` | `{brand}` | `{out_lbl}`) mulai di-build (±12–16 menit).",
                 parse_mode="Markdown",
             )
         return bot.send_message(chat_id, f"Gagal trigger GitHub Actions ({state}).")
@@ -4105,6 +4162,7 @@ def finalize_gki_finasu_order(uid: int, chat_id: int, gki_branch: str, brand: st
                 f"Varian SU: *{su_lbl}*\n"
                 f"Kernel GKI: `{gki_branch}`\n"
                 f"Brand: *{brand}*\n"
+                f"Output: *{out_lbl}*\n"
                 f"Total: *{fmt_coin(amt, strip_unique=True)}* (Transfer QRIS: *Rp{amt:,}*)\n"
                 f"Total Coin Wallet: *{fmt_coin(w_amt)}* _(hemat {fmt_coin(max(0, ((amt // 1000) * 1000) - w_amt))} | Saldo: {fmt_coin(bal)})_\n"
                 f"Total Telegram Stars: *{stars} ⭐* _(bayar instan 1-klik)_\n\n"
@@ -4163,16 +4221,64 @@ def cb_gkibrand_pick(c):
     if not st or st.get("step") != "gki_pick_brand":
         return bot.answer_callback_query(c.id, "Sesi habis, pilih menu GKI Built-in lagi.")
     choice = c.data.split(":")[1]
-    su = st.get("su_variant", "finasu")
     if choice == "aurora":
-        bot.answer_callback_query(c.id, "Membuat order...")
-        finalize_gki_finasu_order(uid, c.message.chat.id, st["gki_branch"], "AuroraX", PRICE_AURORA, c.from_user.username or "", su_variant=su)
+        st["brand"] = "AuroraX"
+        st["brand_base_amount"] = PRICE_AURORA
+        st["output_fmt"] = "zip"
+        st["boot_source"] = ""
+        st["step"] = "gki_pick_outfmt"
+        bot.answer_callback_query(c.id)
+        ask_gki_output_format(c.message.chat.id, st, c.message.message_id)
     elif choice == "custom":
+        st["brand_base_amount"] = PRICE_CUSTOM_BRAND
         st["step"] = "wait_gkifinasu_custom_brand"
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"gkibr:{st['gki_branch']}"))
+        bot.answer_callback_query(c.id)
         bot.edit_message_text(
             "Ketik *nama brand* yang diinginkan (2-24 karakter: huruf, angka, `-`, `_`, `.`).\nContoh: `MyKernel` atau `VortexX`",
+            c.message.chat.id,
+            c.message.message_id,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("gkiout:"))
+def cb_gki_outfmt(c):
+    uid = c.from_user.id
+    st = user_state.get(uid)
+    if not st or st.get("step") not in ("gki_pick_outfmt", "wait_gki_odin_boot"):
+        return bot.answer_callback_query(c.id, "Sesi habis, pilih menu GKI Built-in lagi.")
+    fmt = c.data.split(":", 1)[1]
+    base = st.get("brand_base_amount", PRICE_AURORA)
+    su = st.get("su_variant", "finasu")
+    if fmt == "zip":
+        st["output_fmt"] = "zip"
+        st["boot_source"] = ""
+        bot.answer_callback_query(c.id, "Membuat order...")
+        finalize_gki_finasu_order(
+            uid,
+            c.message.chat.id,
+            st["gki_branch"],
+            st["brand"],
+            base,
+            c.from_user.username or "",
+            su_variant=su,
+            output_fmt="zip",
+            boot_source="",
+        )
+    elif fmt == "tar":
+        st["output_fmt"] = "tar"
+        st["step"] = "wait_gki_odin_boot"
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("📦 Ganti ke AnyKernel3 .zip Saja", callback_data="gkiout:zip"))
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data=f"gkibr:{st['gki_branch']}"))
+        bot.answer_callback_query(c.id)
+        bot.edit_message_text(
+            f"📲 *Opsi Output Odin .tar (+{fmt_coin(PRICE_ODIN_TAR)})*\n\n"
+            "Kirim file `boot.img` atau `boot.img.lz4` bawaan (stock) HP Anda ke chat ini (upload langsung hingga 150 MB, atau kirim link Google Drive / HTTPS publik).\n\n"
+            "_Catatan: File ini dipakai untuk auto-repack kernel GKI hasil compile agar boot header & ramdisk 100% cocok dengan HP Samsung Anda._",
             c.message.chat.id,
             c.message.message_id,
             parse_mode="Markdown",
@@ -4725,7 +4831,8 @@ def handle_document(msg):
         threading.Thread(target=_do_totar, daemon=True).start()
         return
 
-    if st and st.get("step") == "wait_odin_boot":
+    if st and st.get("step") in ("wait_odin_boot", "wait_gki_odin_boot"):
+        expected_step = st.get("step")
         if not fname.endswith((".img", ".lz4", ".gz")):
             return bot.reply_to(
                 msg,
@@ -4738,14 +4845,28 @@ def handle_document(msg):
             try:
                 url = bridge_boot_to_tmpfiles(msg.chat.id, msg.message_id, doc.file_id, doc.file_size or 0, doc.file_name or "boot.img")
                 cur_st = user_state.get(uid)
-                if not cur_st or cur_st.get("step") != "wait_odin_boot":
+                if not cur_st or cur_st.get("step") != expected_step:
                     return
                 cur_st["output_fmt"] = "tar"
                 cur_st["boot_source"] = url
-                cur_st["base_amount"] = cur_st.get("brand_base_amount", cur_st.get("base_amount", PRICE_SAMSUNG_AURORA)) + PRICE_ODIN_TAR
-                cur_st["step"] = "pick_prio"
                 bot.edit_message_text("✅ `boot.img` stock valid & siap untuk auto-repack Odin `.tar`!", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
-                ask_priority(msg.chat.id, cur_st)
+                if expected_step == "wait_gki_odin_boot":
+                    base_amt = cur_st.get("brand_base_amount", PRICE_AURORA) + PRICE_ODIN_TAR
+                    finalize_gki_finasu_order(
+                        uid,
+                        msg.chat.id,
+                        cur_st["gki_branch"],
+                        cur_st["brand"],
+                        base_amt,
+                        msg.from_user.username or "",
+                        su_variant=cur_st.get("su_variant", "finasu"),
+                        output_fmt="tar",
+                        boot_source=url,
+                    )
+                else:
+                    cur_st["base_amount"] = cur_st.get("brand_base_amount", cur_st.get("base_amount", PRICE_SAMSUNG_AURORA)) + PRICE_ODIN_TAR
+                    cur_st["step"] = "pick_prio"
+                    ask_priority(msg.chat.id, cur_st)
             except Exception as e:
                 bot.edit_message_text(
                     f"❌ Gagal memproses `boot.img`: `{e}`\n\nCoba kirim ulang file `boot.img` / `boot.img.lz4` yang valid, atau kirim link Google Drive publik.",
@@ -5568,9 +5689,12 @@ def handle_text(msg):
     if step == "wait_gkifinasu_custom_brand":
         if not SAFE_BRAND.match(txt):
             return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2-24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
-        return finalize_gki_finasu_order(
-            uid, msg.chat.id, st["gki_branch"], txt, PRICE_CUSTOM_BRAND, msg.from_user.username or "", su_variant=st.get("su_variant", "finasu")
-        )
+        st["brand"] = txt
+        st["brand_base_amount"] = PRICE_CUSTOM_BRAND
+        st["output_fmt"] = "zip"
+        st["boot_source"] = ""
+        st["step"] = "gki_pick_outfmt"
+        return ask_gki_output_format(msg.chat.id, st)
 
     if step == "wait_smali_jar":
         url = txt
@@ -5778,7 +5902,7 @@ def handle_text(msg):
         st["step"] = "pick_tcp"
         return ask_tcp_algo(msg.chat.id, st)
 
-    if step == "wait_odin_boot":
+    if step in ("wait_odin_boot", "wait_gki_odin_boot"):
         url = txt
         gm = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?.*id=)([A-Za-z0-9_-]{15,})", url)
         if gm:
@@ -5794,6 +5918,19 @@ def handle_text(msg):
             )
         st["output_fmt"] = "tar"
         st["boot_source"] = url
+        if step == "wait_gki_odin_boot":
+            base_amt = st.get("brand_base_amount", PRICE_AURORA) + PRICE_ODIN_TAR
+            return finalize_gki_finasu_order(
+                uid,
+                msg.chat.id,
+                st["gki_branch"],
+                st["brand"],
+                base_amt,
+                msg.from_user.username or "",
+                su_variant=st.get("su_variant", "finasu"),
+                output_fmt="tar",
+                boot_source=url,
+            )
         st["base_amount"] = st.get("brand_base_amount", st.get("base_amount", PRICE_SAMSUNG_AURORA)) + PRICE_ODIN_TAR
         st["step"] = "pick_prio"
         return ask_priority(msg.chat.id, st)
@@ -5873,7 +6010,10 @@ def recv_proof(msg):
     if st.get("step") == "wait_gkifinasu_proof":
         oid = st["order_id"]
         user_state.pop(uid, None)
-        row = db.execute("SELECT gki_branch, brand, amount FROM gki_finasu_orders WHERE order_id=?", (oid,)).fetchone()
+        row = db.execute(
+            "SELECT gki_branch, brand, amount, COALESCE(su_variant, 'finasu'), COALESCE(output_fmt, 'zip') FROM gki_finasu_orders WHERE order_id=?",
+            (oid,),
+        ).fetchone()
         if not row:
             return
         db.execute("UPDATE gki_finasu_orders SET status='waiting_verify' WHERE order_id=?", (oid,))
@@ -5883,13 +6023,15 @@ def recv_proof(msg):
             InlineKeyboardButton("Approve & Build", callback_data=f"gkiadm:ok:{oid}"),
             InlineKeyboardButton("Tolak", callback_data=f"gkiadm:no:{oid}"),
         )
+        su_lbl = GKI_SU_LABELS.get(row[3], "FinaSU")
+        out_lbl = "Odin .tar + AnyKernel3 .zip" if row[4] == "tar" else "AnyKernel3 .zip"
         bot.send_photo(
             ADMIN_ID,
             msg.photo[-1].file_id,
-            caption=f"Bukti Bayar GKI FinaSU #{oid}\nUser: {uid}\nBranch: {row[0]}\nBrand: {row[1]}\nTotal: Rp{row[2]:,}",
+            caption=f"Bukti Bayar GKI {su_lbl} #{oid}\nUser: {uid}\nBranch: {row[0]}\nBrand: {row[1]}\nOutput: {out_lbl}\nTotal: Rp{row[2]:,}",
             reply_markup=kb,
         )
-        return bot.reply_to(msg, f"Bukti transfer Order GKI FinaSU #{oid} diterima. Menunggu verifikasi admin.")
+        return bot.reply_to(msg, f"Bukti transfer Order GKI {su_lbl} #{oid} diterima. Menunggu verifikasi admin.")
     if st.get("step") == "wait_smali_proof":
         oid = st["order_id"]
         user_state.pop(uid, None)
