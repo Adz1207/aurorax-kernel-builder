@@ -21,13 +21,14 @@ on:
         default: "Image.gz"
         type: string
       mode:
-        description: "Build mode (folkpatch / ksun / finasu)"
+        description: "Build mode (folkpatch / ksun / bakasu / finasu)"
         required: true
         default: "folkpatch"
         type: choice
         options:
           - folkpatch
           - ksun
+          - bakasu
           - finasu
       brand:
         description: "Custom uname brand"
@@ -375,8 +376,8 @@ jobs:
               echo "Integrating pinned KSUN release (v3.4.2) for GKI ${KMAJ}.${KMIN}..."
               curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/4c706b5938665866ebe16944a481a7b91e3396af/kernel/setup.sh" | bash -s v3.4.2
             else
-              echo "Integrating pinned KSUN legacy commit for non-GKI ${KMAJ}.${KMIN}..."
-              curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a/kernel/setup.sh" | bash -s e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
+              echo "Integrating pinned KSUN stable legacy release (v3.4.0-legacy) for non-GKI ${KMAJ}.${KMIN}..."
+              curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/8af3d4fec33be32fa5d3f8dae4f380fac45bf2cd/kernel/setup.sh" | bash -s v3.4.0-legacy
             fi
             [ -e drivers/kernelsu ] || { echo "GAGAL: integrasi KSUN tidak terpasang (setup.sh gagal / branch berubah)"; exit 1; }
             if [ -f drivers/kernelsu/compat/kernel_compat.h ]; then
@@ -414,6 +415,187 @@ jobs:
               if kmaj == 4 and kmin < 17:
                   sys.exit(f"GAGAL: {msg}")
               print(f"::warning::{msg}", flush=True)
+          EOF
+            fi
+            if grep -q "copy_to_kernel_nofault(" mm/maccess.c && ! grep -q "probe_kernel_write(" mm/maccess.c; then
+              grep -rl "probe_kernel_write" drivers/kernelsu/ | xargs -r sed -i 's/probe_kernel_write/copy_to_kernel_nofault/g'
+            fi
+            if ! grep -q "int path_umount(" fs/namespace.c; then
+              python3 - << 'EOF'
+          p = "fs/namespace.c"
+          s = open(p).read()
+          can_umount = """static int can_umount(const struct path *path, int flags)
+          {
+          \tstruct mount *mnt = real_mount(path->mnt);
+
+          \tif (!may_mount())
+          \t\treturn -EPERM;
+          \tif (path->dentry != path->mnt->mnt_root)
+          \t\treturn -EINVAL;
+          \tif (!check_mnt(mnt))
+          \t\treturn -EINVAL;
+          \tif (mnt->mnt.mnt_flags & MNT_LOCKED)
+          \t\treturn -EINVAL;
+          \tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+          \t\treturn -EPERM;
+          \treturn 0;
+          }
+
+          """
+          path_umount = """int path_umount(struct path *path, int flags)
+          {
+          \tstruct mount *mnt = real_mount(path->mnt);
+          \tint ret;
+
+          \tret = can_umount(path, flags);
+          \tif (!ret)
+          \t\tret = do_umount(mnt, flags);
+
+          \tdput(path->dentry);
+          \tmntput_no_expire(mnt);
+          \treturn ret;
+          }
+
+          """
+          if "can_umount(" in s:
+              can_umount = ""
+          if "int ksys_umount(" in s:
+              anchor = "int ksys_umount("
+          elif "SYSCALL_DEFINE2(umount," in s:
+              anchor = "SYSCALL_DEFINE2(umount,"
+          else:
+              raise SystemExit("anchor umount tidak ditemukan di fs/namespace.c")
+          open(p, "w").write(s.replace(anchor, can_umount + path_umount + anchor, 1))
+          EOF
+            fi
+          elif [ "$MODE" = "bakasu" ]; then
+            KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
+            KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
+            echo "Integrating pinned BakaSU (Baka-SU/BakaSU @ 963810b7) for kernel ${KMAJ}.${KMIN}..."
+            curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/Baka-SU/BakaSU/963810b7a14406599ced98b8d64107921b01a951/kernel/setup.sh" | bash -s 963810b7a14406599ced98b8d64107921b01a951
+            [ -e drivers/kernelsu ] || { echo "GAGAL: integrasi BakaSU tidak terpasang (setup.sh gagal)"; exit 1; }
+            if [ "${KMAJ:-4}" -lt 5 ] || { [ "${KMAJ:-4}" -eq 5 ] && [ "${KMIN:-4}" -lt 10 ]; }; then
+              # Check incompatible legacy KSU hooks rejected by BakaSU manual_hook_check.mk
+              for pair in "ksu_vfs_read_hook:fs/read_write.c" "is_ksu_transition:security/selinux/hooks.c" "ksu_handle_rename:security/security.c"; do
+                hsym="${pair%%:*}"; hfile="${pair#*:}"
+                if [ -f "$hfile" ] && grep -q -F "$hsym" "$hfile"; then
+                  echo "GAGAL: Repo ini sudah memuat hook KSU lama ($hsym di $hfile) yang tidak kompatibel dengan BakaSU manual_hook. Gunakan mode ksun/folkpatch atau bersihkan hook lama dulu."
+                  exit 1
+                fi
+              done
+              # Auto-inject the 6 mandatory manual hooks for BakaSU (setuid/initrc/input handled via AUTO_*_HOOK LSM)
+              python3 - << 'EOF'
+          import os, re, sys
+
+          def inject_once(path, symbol, patch_fn):
+              if not os.path.isfile(path):
+                  print(f"::warning::File {path} tidak ditemukan saat injeksi {symbol}")
+                  return
+              src = open(path, "r", encoding="utf-8", errors="ignore").read()
+              if symbol in src:
+                  print(f"[BakaSU] {symbol} sudah ada di {path}")
+                  return
+              new_src = patch_fn(src)
+              if new_src is None or new_src == src:
+                  sys.exit(f"GAGAL: anchor injeksi BakaSU {symbol} tidak ditemukan di {path}")
+              open(path, "w", encoding="utf-8").write(new_src)
+              print(f"[BakaSU] Injected {symbol} into {path}")
+
+          def patch_exec(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif\n\n"
+              m = re.search(r"(static int do_execveat_common\s*\([^)]*\)\s*\{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl + s[m.start():]
+              anchor = "if (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);"
+              if anchor not in s:
+                  m2 = re.search(r"if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\)", s[m.start():])
+                  if not m2:
+                      return None
+                  pos = m.start() + m2.start()
+                  hook = "#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n\t"
+                  return s[:pos] + hook + s[pos:]
+              idx = s.find(anchor, m.start())
+              hook = "#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n\t"
+              return s[:idx] + hook + s[idx:]
+
+          def patch_faccessat(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n"
+              m = re.search(r"((?:long|int)\s+do_faccessat\s*\([^)]*\)\s*\{|SYSCALL_DEFINE3\s*\(\s*faccessat\s*,[^)]*\)\s*\{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl + s[m.start():]
+              body_start = m.start() + len(decl) + len(m.group(1))
+              m2 = re.search(r"\n(\t)(if\s*\(|res\s*=|lookup_flags\s*=)", s[body_start:body_start+1200])
+              if not m2:
+                  return None
+              pos = body_start + m2.start()
+              hook = "\n#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif"
+              return s[:pos] + hook + s[pos:]
+
+          def patch_stat(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\n"
+              m = re.search(r"(int\s+(?:vfs_statx|vfs_fstatat)\s*\([^)]*\)\s*\{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl + s[m.start():]
+              body_start = m.start() + len(decl) + len(m.group(1))
+              m_if = re.search(r"\n\tif\s*\(", s[body_start:body_start+1200])
+              if not m_if:
+                  return None
+              pos = body_start + m_if.start()
+              hook = "\n#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif"
+              if "vfs_fstatat" in m.group(1) and ", int flag)" in m.group(1):
+                  hook = hook.replace("&flags", "&flag")
+              return s[:pos] + hook + s[pos:]
+
+          def patch_syscall_stat_ret(s, sc_name, fn_name, decl_line):
+              m = re.search(rf"(SYSCALL_DEFINE2\s*\(\s*{sc_name}\s*,[^)]*\)\s*\{{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl_line + s[m.start():]
+              body_start = m.start() + len(decl_line) + len(m.group(1))
+              m_ret = re.search(r"\n\treturn error;", s[body_start:body_start+800])
+              if not m_ret:
+                  return None
+              pos = body_start + m_ret.start()
+              hook = f"\n#ifdef CONFIG_KSU_MANUAL_HOOK\n\t{fn_name}(&fd, &statbuf);\n#endif"
+              return s[:pos] + hook + s[pos:]
+
+          def patch_reboot(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
+              anchor_fn = "SYSCALL_DEFINE4(reboot,"
+              anchor_body = "if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))"
+              if anchor_fn not in s or anchor_body not in s:
+                  return None
+              s = s.replace(anchor_fn, decl + anchor_fn, 1)
+              hook = "\t#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n\t#endif\n"
+              return s.replace(anchor_body, hook + "\t" + anchor_body, 1)
+
+          inject_once("fs/exec.c", "ksu_handle_execveat", patch_exec)
+          inject_once("fs/open.c", "ksu_handle_faccessat", patch_faccessat)
+          inject_once("fs/stat.c", "ksu_handle_stat", patch_stat)
+          inject_once(
+              "fs/stat.c",
+              "ksu_handle_newfstat_ret",
+              lambda s: patch_syscall_stat_ret(
+                  s,
+                  "newfstat",
+                  "ksu_handle_newfstat_ret",
+                  "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern void ksu_handle_newfstat_ret(unsigned int *, struct stat __user **);\n#endif\n\n",
+              ),
+          )
+          inject_once(
+              "fs/stat.c",
+              "ksu_handle_fstat64_ret",
+              lambda s: patch_syscall_stat_ret(
+                  s,
+                  "fstat64",
+                  "ksu_handle_fstat64_ret",
+                  "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern void ksu_handle_fstat64_ret(unsigned long *, struct stat64 __user **);\n#endif\n\n",
+              ),
+          )
+          inject_once("kernel/reboot.c", "ksu_handle_sys_reboot", patch_reboot)
           EOF
             fi
             if grep -q "copy_to_kernel_nofault(" mm/maccess.c && ! grep -q "probe_kernel_write(" mm/maccess.c; then
@@ -590,6 +772,29 @@ jobs:
                 --disable KSU_KPROBES_HOOK \
                 --enable KSU_SYSCALL_TABLE_HOOK
             fi
+          elif [ "$MODE" = "bakasu" ]; then
+            KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
+            KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
+            if [ "${KMAJ:-4}" -lt 5 ] || { [ "${KMAJ:-4}" -eq 5 ] && [ "${KMIN:-4}" -lt 10 ]; }; then
+              echo "Configuring BakaSU legacy (${KMAJ}.${KMIN}) -> KSU_MANUAL_HOOK + AUTO LSM hooks"
+              ./scripts/config --file out/.config \
+                --enable KSU \
+                --enable KSU_MANUAL_HOOK \
+                --disable KSU_TRACEPOINT_HOOK \
+                --disable KSU_SUSFS \
+                --enable KSU_MANUAL_HOOK_AUTO_SETUID_HOOK \
+                --enable KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
+                --enable KSU_MANUAL_HOOK_AUTO_INPUT_HOOK \
+                --enable KSU_MULTI_MANAGER_SUPPORT
+            else
+              echo "Configuring BakaSU GKI (${KMAJ}.${KMIN}) -> KSU_TRACEPOINT_HOOK"
+              ./scripts/config --file out/.config \
+                --enable KSU \
+                --enable KSU_TRACEPOINT_HOOK \
+                --disable KSU_MANUAL_HOOK \
+                --disable KSU_SUSFS \
+                --enable KSU_MULTI_MANAGER_SUPPORT
+            fi
           elif [ "$MODE" = "finasu" ]; then
             ./scripts/config --file out/.config \
               --enable KSU \
@@ -616,8 +821,12 @@ jobs:
           echo "=== Verifikasi Config ==="
           grep -E "CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_OVERLAY_FS" out/.config
           grep -qx "CONFIG_KALLSYMS_ALL=y" out/.config || { echo "GAGAL: CONFIG_KALLSYMS_ALL tidak aktif!"; exit 1; }
-          if [ "$MODE" = "ksun" ] || [ "$MODE" = "finasu" ]; then
+          if [ "$MODE" = "ksun" ] || [ "$MODE" = "bakasu" ] || [ "$MODE" = "finasu" ]; then
             grep -qx "CONFIG_KSU=y" out/.config || { echo "GAGAL: CONFIG_KSU tidak aktif!"; exit 1; }
+          fi
+          if [ "$MODE" = "bakasu" ]; then
+            grep -qE '^CONFIG_KSU_(MANUAL_HOOK|TRACEPOINT_HOOK)=y' out/.config \
+              || { echo "GAGAL: hook BakaSU tidak aktif setelah olddefconfig!"; exit 1; }
           fi
           if [ "$MODE" = "ksun" ]; then
             grep -qE '^CONFIG_KSU_(MANUAL_HOOK|KPROBES_HOOK|SYSCALL_TABLE_HOOK)=y' out/.config \
@@ -888,8 +1097,14 @@ jobs:
             if [ "${IMG_TYPE:-Image.gz}" != "Image.gz-dtb" ] && [ "${DTB_PACKED:-no}" != "yes" ]; then
               DTB_NOTE=" | Catatan: Output ${IMG_TYPE:-Image.gz} memakai DTB bawaan boot.img ROM Anda (pastikan keluarga ROM cocok)."
             fi
-            CAP=$(printf 'Order #%s SELESAI! (%s / %s)%s\n\n🛡️ Pengaman Flashing (A-only / Umum):\n1. WAJIB backup boot.img stock/ROM dulu (simpan boot_backup.img).\n2. Uji sementara aman tanpa risiko bootloop permanen: fastboot boot <boot_baru>.img\n3. Jika bootloop setelah flash, pulihkan lewat: fastboot flash boot boot_backup.img\n\nSetelah dicoba, klik tombol feedback di bawah!' \
-              "$ORDER_ID" "$BRAND" "$MODE" "$DTB_NOTE")
+            MGR_NOTE=""
+            if [ "$MODE" = "ksun" ]; then
+              MGR_NOTE=" | Manager: gunakan KernelSU-Next Manager v3.4.0-legacy / v3.4.2 (github.com/KernelSU-Next/KernelSU-Next/releases)."
+            elif [ "$MODE" = "bakasu" ]; then
+              MGR_NOTE=" | Manager: gunakan BakaSU Manager terbaru (github.com/Baka-SU/BakaSU/releases)."
+            fi
+            CAP=$(printf 'Order #%s SELESAI! (%s / %s)%s%s\n\n🛡️ Pengaman Flashing (A-only / Umum):\n1. WAJIB backup boot.img stock/ROM dulu (simpan boot_backup.img).\n2. Uji sementara aman tanpa risiko bootloop permanen: fastboot boot <boot_baru>.img\n3. Jika bootloop setelah flash, pulihkan lewat: fastboot flash boot boot_backup.img\n\nSetelah dicoba, klik tombol feedback di bawah!' \
+              "$ORDER_ID" "$BRAND" "$MODE" "$DTB_NOTE" "$MGR_NOTE")
             FB_KB=$(printf '{"inline_keyboard":[[{"text":"✅ Boot OK","callback_data":"bootfb:ok:%s"},{"text":"❌ Bootloop","callback_data":"bootfb:fail:%s"}]]}' "$ORDER_ID" "$ORDER_ID")
             if ! send_doc "$CHAT_ID" "$CAP" "" "$FB_KB"; then USER_OK=0; RC=1; fi
             if [ -n "$TAR_SEND" ]; then

@@ -1202,7 +1202,8 @@ def build_brand_menu(brand_key: str, page: int = 0):
 def ask_mode(chat_id: int, label: str, msg_id: int = None, note: str = ""):
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("FolkPatch / APatch / Aster (KALLSYMS_ALL)", callback_data="pickmode:folkpatch"))
-    kb.add(InlineKeyboardButton("KernelSU-Next Legacy (KSUN 4.14–5.4)", callback_data="pickmode:ksun"))
+    kb.add(InlineKeyboardButton("KernelSU-Next Legacy (KSUN Stable v3.4.0)", callback_data="pickmode:ksun"))
+    kb.add(InlineKeyboardButton("BakaSU Legacy (4.14–5.4, Manual Hook)", callback_data="pickmode:bakasu"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     extra = f"\n\n{note}" if note else ""
     text = f"Target: *{label}*{extra}\n\nPilih mode build:"
@@ -3120,7 +3121,7 @@ def cb_admin_fixbuild(c):
             "• `branch=nama-branch`\n"
             "• `defconfig=nama_defconfig`\n"
             "• `image=Image` / `Image.gz` / `Image.gz-dtb`\n"
-            "• `mode=folkpatch` / `ksun`\n\n"
+            "• `mode=folkpatch` / `ksun` / `bakasu`\n\n"
             "_Contoh:_ `defconfig=m21_defconfig image=Image.gz`\n"
             "Setelah dikirim, bot langsung update order & *build ulang otomatis*!",
             parse_mode="Markdown",
@@ -5434,7 +5435,7 @@ def pick_mode_cb(c):
     if not st:
         return bot.answer_callback_query(c.id, "Sesi habis, ketik /start lagi.")
     mode = c.data.split(":")[1]
-    if mode not in ("folkpatch", "ksun", "finasu"):
+    if mode not in ("folkpatch", "ksun", "bakasu", "finasu"):
         return
     st["mode"] = mode
     st["step"] = "pick_brand"
