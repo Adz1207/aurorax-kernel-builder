@@ -16,6 +16,7 @@ import time
 import zipfile
 import requests
 import telebot
+from telebot.handler_backends import BaseMiddleware, CancelUpdate
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton, BotCommand, LabeledPrice
 
 _BOOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -173,7 +174,54 @@ from aurorax.images import (  # noqa: E402
 )
 from aurorax import digiflazz as digi  # noqa: E402
 
-bot = telebot.TeleBot(BOT_TOKEN)
+bot = telebot.TeleBot(BOT_TOKEN, use_class_middlewares=True)
+_BOT_USERNAME_CACHE = ""
+
+
+def _get_bot_username() -> str:
+    global _BOT_USERNAME_CACHE
+    if _BOT_USERNAME_CACHE:
+        return _BOT_USERNAME_CACHE
+    try:
+        uname = (bot.get_me().username or "").strip().lstrip("@").lower()
+        if uname:
+            _BOT_USERNAME_CACHE = uname
+    except Exception:
+        pass
+    return _BOT_USERNAME_CACHE
+
+
+def _is_bot_tagged_in_message(message) -> bool:
+    """True bila pesan di grup secara eksplisit men-tag bot (@username atau /cmd@username)."""
+    uname = _get_bot_username()
+    if not uname:
+        return False
+    pat = re.compile(rf"(?i)(?:^|[^\w/]|/[a-z0-9_]+)@{re.escape(uname)}(?:$|[^a-z0-9_])")
+    for content in (getattr(message, "text", None), getattr(message, "caption", None)):
+        if content and pat.search(content):
+            return True
+    return False
+
+
+class _GroupMentionOnlyMiddleware(BaseMiddleware):
+    """Abaikan semua pesan di grup/supergroup kecuali yang men-tag bot."""
+
+    def __init__(self):
+        self.update_types = ["message", "edited_message"]
+
+    def pre_process(self, message, data):
+        chat = getattr(message, "chat", None)
+        if not chat or getattr(chat, "type", "private") not in ("group", "supergroup"):
+            return None
+        if _is_bot_tagged_in_message(message):
+            return None
+        return CancelUpdate()
+
+    def post_process(self, message, data, exception):
+        return None
+
+
+bot.setup_middleware(_GroupMentionOnlyMiddleware())
 user_state = {}
 pending_candidates = {}
 active_star_invoices = {}
