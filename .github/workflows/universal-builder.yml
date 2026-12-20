@@ -141,10 +141,9 @@ jobs:
 
       - name: Install Dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex \
-            libssl-dev libelf-dev python2 python3 zip jq git cpio lz4 xz-utils \
-            u-boot-tools device-tree-compiler \
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison ccache cpio flex \
+            libssl-dev libelf-dev lz4 python2 u-boot-tools device-tree-compiler \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
       # Pinned Clang release & cache SEBELUM checkout repo kernel pihak ketiga
@@ -175,15 +174,32 @@ jobs:
           path: ~/clang
           key: zyc-clang-14.0.6-20261022-release
 
-      - name: Verify Clang
+      - name: Verify Clang & Setup ccache
         run: |
           CLANG_BIN=$(find "$HOME/clang" \( -type f -o -type l \) -name clang -path '*/bin/*' | head -n1)
           [ -n "$CLANG_BIN" ] || { echo "GAGAL: binary clang tidak ditemukan setelah ekstrak"; exit 1; }
           CLANG_DIR=$(dirname "$CLANG_BIN")
+          mkdir -p "$HOME/ccache-bin" "$HOME/.ccache"
+          ln -sf "$(command -v ccache)" "$HOME/ccache-bin/clang"
+          ln -sf "$(command -v ccache)" "$HOME/ccache-bin/clang++"
+          echo "$HOME/ccache-bin" >> "$GITHUB_PATH"
           echo "$CLANG_DIR" >> "$GITHUB_PATH"
-          export PATH="$CLANG_DIR:$PATH"
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          echo "CCACHE_SLOPPINESS=time_macros,file_macro" >> "$GITHUB_ENV"
+          export PATH="$HOME/ccache-bin:$CLANG_DIR:$PATH"
           clang --version | head -n1
           command -v ld.lld >/dev/null || { echo "GAGAL: ld.lld tidak ada di toolchain"; exit 1; }
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-univ-${{ inputs.repo }}-${{ inputs.defconfig }}-${{ inputs.mode }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-univ-${{ inputs.repo }}-${{ inputs.defconfig }}-${{ inputs.mode }}-
+            ccache-univ-${{ inputs.repo }}-${{ inputs.defconfig }}-
 
       - name: Checkout Target Kernel
         uses: actions/checkout@v4
@@ -718,7 +734,12 @@ jobs:
             --enable KALLSYMS \
             --enable KALLSYMS_ALL \
             --enable OVERLAY_FS \
-            --enable SECTION_MISMATCH_WARN_ONLY
+            --enable SECTION_MISMATCH_WARN_ONLY \
+            --disable DEBUG_INFO \
+            --disable DEBUG_INFO_DWARF4 \
+            --disable DEBUG_INFO_DWARF5 \
+            --disable DEBUG_INFO_BTF \
+            --enable DEBUG_INFO_NONE
           # Auto-disable Samsung Knox/RKP/DEFEX/KDP/FIVE/UH protections so FolkPatch/APatch/KSU boot & run cleanly on One UI
           for scfg in UH RKP KDP KDP_CRED KDP_NS RUSTUH_RKP RUSTUH_KDP SECURITY_DEFEX DEFEX_KERNEL_ONLY FIVE PROCA TIMA TIMA_LKMAUTH TIMA_RKP; do
             if grep -qx "CONFIG_${scfg}=y" out/.config; then
@@ -732,14 +753,23 @@ jobs:
           if [ -f .aurorax_no_polly ]; then
             ./scripts/config --file out/.config --disable POLLY_CLANG
           fi
-          # Prevent GitHub Actions runner OOM (exit 143) during Full LTO vmlinux.o link by switching Full LTO -> ThinLTO
-          if grep -qx "CONFIG_LTO_CLANG=y" out/.config && ! grep -qx "CONFIG_THINLTO=y" out/.config; then
-            echo "Full LTO detected -> switching to CONFIG_THINLTO=y to prevent runner OOM"
-            ./scripts/config --file out/.config --enable THINLTO
-          fi
-          if grep -qx "CONFIG_LTO_CLANG_FULL=y" out/.config; then
-            echo "Full LTO (5.10+) detected -> switching to CONFIG_LTO_CLANG_THIN=y"
-            ./scripts/config --file out/.config --disable LTO_CLANG_FULL --enable LTO_CLANG_THIN
+          # Speed up legacy (< 5.10) link time from 3-5m to <20s by disabling LTO; keep ThinLTO on 5.10+ GKI
+          KMAJ_LTO=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
+          KMIN_LTO=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
+          if [ "${KMAJ_LTO:-4}" -lt 5 ] || { [ "${KMAJ_LTO:-4}" -eq 5 ] && [ "${KMIN_LTO:-4}" -lt 10 ]; }; then
+            if grep -qE '^CONFIG_(LTO_CLANG|LTO_CLANG_FULL|LTO_CLANG_THIN|THINLTO)=y' out/.config; then
+              echo "Legacy kernel (${KMAJ_LTO}.${KMIN_LTO}) -> disabling LTO (LTO_NONE) for faster compile & link"
+              ./scripts/config --file out/.config --disable LTO_CLANG --disable LTO_CLANG_FULL --disable LTO_CLANG_THIN --disable THINLTO --enable LTO_NONE
+            fi
+          else
+            if grep -qx "CONFIG_LTO_CLANG=y" out/.config && ! grep -qx "CONFIG_THINLTO=y" out/.config; then
+              echo "Full LTO detected -> switching to CONFIG_THINLTO=y to prevent runner OOM"
+              ./scripts/config --file out/.config --enable THINLTO
+            fi
+            if grep -qx "CONFIG_LTO_CLANG_FULL=y" out/.config; then
+              echo "Full LTO (5.10+) detected -> switching to CONFIG_LTO_CLANG_THIN=y"
+              ./scripts/config --file out/.config --disable LTO_CLANG_FULL --enable LTO_CLANG_THIN
+            fi
           fi
           # Apply optional per-device profile overrides (disable_configs / enable_configs) from JSON input
           P="${DEVICE_PROFILE:-}"
@@ -898,9 +928,10 @@ jobs:
           fi
           make -j"$(nproc)" $MAKE_ARGS $EXTRA_MAKE KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tee -a build.log || {
             echo "=== Retry single-thread untuk error yang bersih ==="
-            make -j1 $MAKE_ARGS KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tail -n 80 | tee -a build.log
+            make -j1 $MAKE_ARGS $EXTRA_MAKE KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tail -n 80 | tee -a build.log
             exit 1
           }
+          ccache -s || true
 
       - name: Package AnyKernel3
         id: pkg

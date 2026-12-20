@@ -81,9 +81,9 @@ jobs:
 
       - name: Install Dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache cpio curl flex \
-            libssl-dev libelf-dev lz4 python3 zip unzip jq git
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison ccache cpio flex \
+            libssl-dev libelf-dev lz4
 
       - name: Restore Clang Cache
         id: clang-cache
@@ -110,6 +110,15 @@ jobs:
         with:
           path: ~/clang
           key: zyc-clang-14.0.6-20261022-release
+
+      - name: Cache ccache (GKI)
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-gki-${{ inputs.gki_branch }}-${{ inputs.su_variant }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-gki-${{ inputs.gki_branch }}-${{ inputs.su_variant }}-
+            ccache-gki-${{ inputs.gki_branch }}-
 
       - name: Clone Official AOSP GKI Kernel & Integrate SU Built-in
         env:
@@ -138,7 +147,14 @@ jobs:
           SU_VARIANT: ${{ github.event.inputs.su_variant }}
         run: |
           cd kernel
-          export PATH="$HOME/clang/bin:$PATH"
+          mkdir -p "$HOME/ccache-bin" "$HOME/.ccache"
+          ln -sf "$(command -v ccache)" "$HOME/ccache-bin/clang"
+          ln -sf "$(command -v ccache)" "$HOME/ccache-bin/clang++"
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_MAXSIZE=1G
+          export CCACHE_COMPRESS=1
+          export CCACHE_SLOPPINESS=time_macros,file_macro
+          export PATH="$HOME/ccache-bin:$HOME/clang/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
           export KBUILD_BUILD_USER="$BRAND"
@@ -172,6 +188,7 @@ jobs:
           make -j$(nproc) $MAKE_ARGS olddefconfig
           grep -E "^CONFIG_(KSU|KPROBES|OVERLAY_FS|LOCALVERSION|LTO_CLANG)" out/.config || true
           make -j$(nproc) $MAKE_ARGS Image
+          ccache -s || true
           test -f out/arch/arm64/boot/Image
 
       - name: Package AnyKernel3 & Deliver to Telegram
