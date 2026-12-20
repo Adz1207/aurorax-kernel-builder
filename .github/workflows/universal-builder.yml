@@ -385,6 +385,32 @@ jobs:
           if [ -f drivers/android/binder.c ] && grep -q 'BINDER_DEBUG_ENTRY(count);' drivers/android/binder.c && ! grep -q '#define BINDER_DEBUG_ENTRY' drivers/android/binder.c; then
             sed -i 's/BINDER_DEBUG_ENTRY(count);/DEFINE_SHOW_ATTRIBUTE(binder_count);/' drivers/android/binder.c
           fi
+          # Fix legacy 1-arg wakeup_source_register(name) calls when pm_wakeup.h uses 2-arg (struct device *dev, const char *name)
+          if [ -f include/linux/pm_wakeup.h ] && grep -q 'wakeup_source_register(struct device \*dev' include/linux/pm_wakeup.h; then
+            python3 - << 'EOF'
+          import os, re
+          pat = re.compile(r"\bwakeup_source_register\(([^(),;]+)\)")
+          fixed = 0
+          for root, _, files in os.walk("drivers"):
+              for fn in files:
+                  if not fn.endswith(".c"):
+                      continue
+                  p = os.path.join(root, fn)
+                  try:
+                      s = open(p, "r", encoding="utf-8", errors="ignore").read()
+                  except OSError:
+                      continue
+                  if "wakeup_source_register(" not in s:
+                      continue
+                  ns, n = pat.subn(r"wakeup_source_register(NULL, \1)", s)
+                  if n:
+                      open(p, "w", encoding="utf-8").write(ns)
+                      fixed += n
+                      print(f"Patched {n}x 1-arg wakeup_source_register in {p}")
+          if fixed:
+              print(f"Total wakeup_source_register patches applied: {fixed}")
+          EOF
+          fi
           # Clean broken/pre-existing nested drivers/android/kernelsu references (e.g. Exynos9611 Grass Kernel)
           for kc in drivers/android/Kconfig drivers/Kconfig; do
             if [ -f "$kc" ] && grep -q 'drivers/android/kernelsu/Kconfig' "$kc"; then
