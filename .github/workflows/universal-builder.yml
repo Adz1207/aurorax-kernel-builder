@@ -914,17 +914,24 @@ jobs:
           BUILD_IMG="${PROF_IMG:-$IMAGE}"
           EXTRA_MAKE=""
           [ -f arch/arm64/configs/vendor/grass.config ] && EXTRA_MAKE="ONEUI=1"
-          # Pre-generate security/selinux/flask.h before parallel build so drivers/kernelsu never races with security/selinux
-          if grep -qx "CONFIG_SECURITY_SELINUX=y" out/.config && [ -f security/selinux/Makefile ]; then
+          # Pre-generate security/selinux/flask.h & av_permissions.h into BOTH out/security/selinux/ AND security/selinux/include/
+          # so any file including security/selinux/include/objsec.h always resolves #include "flask.h" regardless of -I flags
+          if [ -f scripts/selinux/genheaders/genheaders.c ] && [ -d security/selinux/include ]; then
             echo "Pre-generating SELinux headers (flask.h / av_permissions.h)..."
-            make -j"$(nproc)" $MAKE_ARGS $EXTRA_MAKE scripts prepare 2>&1 | tee -a build.log || true
             mkdir -p out/security/selinux
-            if [ -x out/scripts/selinux/genheaders/genheaders ]; then
-              out/scripts/selinux/genheaders/genheaders out/security/selinux/flask.h out/security/selinux/av_permissions.h
+            GENH="/tmp/aurorax_genheaders"
+            if gcc -Iinclude/uapi -Iinclude -Isecurity/selinux/include scripts/selinux/genheaders/genheaders.c -o "$GENH" 2>&1; then
+              "$GENH" out/security/selinux/flask.h out/security/selinux/av_permissions.h
+              cp -f out/security/selinux/flask.h out/security/selinux/av_permissions.h security/selinux/include/
+              ls -la out/security/selinux/flask.h security/selinux/include/flask.h
             else
-              make -j"$(nproc)" $MAKE_ARGS $EXTRA_MAKE KCFLAGS="$KCF" security/selinux/avc.o 2>&1 | tee -a build.log || true
+              echo "::warning::Direct gcc compile of genheaders.c failed; falling back to Kbuild"
+              make -j"$(nproc)" $MAKE_ARGS $EXTRA_MAKE scripts prepare 2>&1 | tee -a build.log || true
+              if [ -x out/scripts/selinux/genheaders/genheaders ]; then
+                out/scripts/selinux/genheaders/genheaders out/security/selinux/flask.h out/security/selinux/av_permissions.h
+                cp -f out/security/selinux/flask.h out/security/selinux/av_permissions.h security/selinux/include/
+              fi
             fi
-            ls -la out/security/selinux/flask.h out/security/selinux/av_permissions.h || true
           fi
           make -j"$(nproc)" $MAKE_ARGS $EXTRA_MAKE KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tee -a build.log || {
             echo "=== Retry single-thread untuk error yang bersih ==="
