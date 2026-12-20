@@ -192,20 +192,56 @@ def _get_bot_username() -> str:
     return _BOT_USERNAME_CACHE
 
 
-def _is_bot_tagged_in_message(message) -> bool:
-    """True bila pesan di grup secara eksplisit men-tag bot (@username atau /cmd@username)."""
-    uname = _get_bot_username()
-    if not uname:
+_GROUP_ADMIN_CACHE = {}
+_GROUP_ADMIN_TTL = 120
+
+
+def _is_command_for_this_bot(message) -> bool:
+    """True bila pesan diawali tanda command (/cmd atau /cmd@bot_ini), bukan /cmd@bot_lain."""
+    content = (getattr(message, "text", None) or getattr(message, "caption", None) or "").lstrip()
+    m = re.match(r"^/([A-Za-z0-9_]+)(?:@([A-Za-z0-9_]+))?(?:\s|$)", content)
+    if not m:
         return False
-    pat = re.compile(rf"(?i)(?:^|[^\w/]|/[a-z0-9_]+)@{re.escape(uname)}(?:$|[^a-z0-9_])")
-    for content in (getattr(message, "text", None), getattr(message, "caption", None)):
-        if content and pat.search(content):
-            return True
-    return False
+    target_bot = (m.group(2) or "").lower()
+    if not target_bot:
+        return True
+    uname = _get_bot_username()
+    return bool(uname and target_bot == uname)
 
 
-class _GroupMentionOnlyMiddleware(BaseMiddleware):
-    """Abaikan semua pesan di grup/supergroup kecuali yang men-tag bot."""
+def _is_group_admin_or_owner(message) -> bool:
+    """True bila pengirim adalah Owner bot (ADMIN_ID), admin anonim grup, atau creator/administrator grup."""
+    chat = getattr(message, "chat", None)
+    user = getattr(message, "from_user", None)
+    sender_chat = getattr(message, "sender_chat", None)
+    if chat and sender_chat and getattr(sender_chat, "id", None) == getattr(chat, "id", None):
+        return True
+    if not user:
+        return False
+    uid = getattr(user, "id", 0)
+    if uid == ADMIN_ID:
+        return True
+    cid = getattr(chat, "id", 0) if chat else 0
+    if not cid or not uid:
+        return False
+    now = time.time()
+    cached = _GROUP_ADMIN_CACHE.get((cid, uid))
+    if cached and (now - cached[1]) < _GROUP_ADMIN_TTL:
+        return cached[0]
+    is_adm = False
+    try:
+        member = bot.get_chat_member(cid, uid)
+        is_adm = getattr(member, "status", "") in ("creator", "administrator")
+    except Exception:
+        is_adm = False
+    _GROUP_ADMIN_CACHE[(cid, uid)] = (is_adm, now)
+    if len(_GROUP_ADMIN_CACHE) > 500:
+        _GROUP_ADMIN_CACHE.clear()
+    return is_adm
+
+
+class _GroupAdminCommandMiddleware(BaseMiddleware):
+    """Di grup/supergroup, hanya respon pesan command (/...) dari admin grup atau owner bot."""
 
     def __init__(self):
         self.update_types = ["message", "edited_message"]
@@ -214,15 +250,17 @@ class _GroupMentionOnlyMiddleware(BaseMiddleware):
         chat = getattr(message, "chat", None)
         if not chat or getattr(chat, "type", "private") not in ("group", "supergroup"):
             return None
-        if _is_bot_tagged_in_message(message):
-            return None
-        return CancelUpdate()
+        if not _is_command_for_this_bot(message):
+            return CancelUpdate()
+        if not _is_group_admin_or_owner(message):
+            return CancelUpdate()
+        return None
 
     def post_process(self, message, data, exception):
         return None
 
 
-bot.setup_middleware(_GroupMentionOnlyMiddleware())
+bot.setup_middleware(_GroupAdminCommandMiddleware())
 user_state = {}
 gki_scan_cache = {}
 GKI_SCAN_TTL = 1800
