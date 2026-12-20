@@ -164,6 +164,30 @@ def decompress_lz4_legacy(data: bytes) -> bytes:
     return bytes(out)
 
 
+_GKI_KMI_BRANCH_MAP = {
+    ("12", "5.10"): "android12-5.10-lts",
+    ("13", "5.10"): "android13-5.10-lts",
+    ("13", "5.15"): "android13-5.15-lts",
+    ("14", "5.15"): "android14-5.15-lts",
+    ("14", "6.1"): "android14-6.1-lts",
+    ("15", "6.6"): "android15-6.6-lts",
+    ("16", "6.12"): "android16-6.12-lts",
+}
+
+
+def detect_gki_kmi(banner: str, ver_tuple: tuple[int, int]) -> dict:
+    """Deteksi apakah kernel >= 5.10 memakai KMI GKI AOSP resmi (-androidXX-Y-) atau Non-GKI Modern / Custom KMI."""
+    if not ver_tuple or ver_tuple < (5, 10):
+        return {"is_gki_kmi": False, "gki_kmi": "", "gki_branch_hint": "", "non_gki_modern": False}
+    m = re.search(r"\b(\d+\.\d+)\.\d+-android(\d+)-(\d+)\b", banner or "")
+    if m:
+        kver, aver = m.group(1), m.group(2)
+        kmi = f"android{aver}-{kver}"
+        br = _GKI_KMI_BRANCH_MAP.get((aver, kver), "")
+        return {"is_gki_kmi": True, "gki_kmi": kmi, "gki_branch_hint": br, "non_gki_modern": False}
+    return {"is_gki_kmi": False, "gki_kmi": "", "gki_branch_hint": "", "non_gki_modern": True}
+
+
 def inspect_boot_bytes(raw: bytes) -> dict:
     if len(raw) < 4096 or raw[:8] != b"ANDROID!":
         return {"ok": False, "error": "Bukan file Android boot.img yang valid (header ANDROID! tidak ditemukan)."}
@@ -214,6 +238,7 @@ def inspect_boot_bytes(raw: bytes) -> dict:
             except Exception:
                 pass
 
+    kmi_info = detect_gki_kmi(banner, ver_tuple)
     return {
         "ok": True,
         "source": "boot",
@@ -224,6 +249,7 @@ def inspect_boot_bytes(raw: bytes) -> dict:
         "banner": banner,
         "ver_tuple": ver_tuple,
         "cfg": cfg_status,
+        **kmi_info,
     }
 
 
@@ -287,6 +313,7 @@ def inspect_anykernel_zip_bytes(raw: bytes) -> dict:
                         cfg_status[key] = "n"
             except Exception:
                 pass
+    kmi_info = detect_gki_kmi(banner, ver_tuple)
     return {
         "ok": True,
         "source": "anykernel",
@@ -298,6 +325,7 @@ def inspect_anykernel_zip_bytes(raw: bytes) -> dict:
         "banner": banner,
         "ver_tuple": ver_tuple,
         "cfg": cfg_status,
+        **kmi_info,
     }
 
 
@@ -319,7 +347,22 @@ def format_scan_report(res: dict) -> str:
     if ksu == "y":
         warnings.append("ℹ️ Kernel sudah tertanam KSU. Jika driver KSU sudah lawas, order mode *KSUN* untuk auto-update ke versi terbaru, atau *FolkPatch/APatch/Aster* (KSU lama dibersihkan otomatis).")
 
-    if is_gki:
+    is_gki_kmi = bool(res.get("is_gki_kmi"))
+    non_gki_modern = bool(res.get("non_gki_modern"))
+    gki_kmi = res.get("gki_kmi") or ""
+    gki_br = res.get("gki_branch_hint") or ""
+
+    if is_gki and is_gki_kmi:
+        br_txt = f" (`{gki_br}`)" if gki_br else ""
+        rec = f"✅ Kernel ini *GKI AOSP Resmi (`{gki_kmi}`)* — cocok pakai *GKI Built-in (FinaSU/BakaSU/KowSU)*{br_txt} atau LKM!"
+    elif is_gki and non_gki_modern:
+        rec = (
+            "⚠️ *PERINGATAN NON-GKI MODERN / CUSTOM KMI:* Meskipun versi kernel `5.10+`, banner *tidak* memakai tag KMI AOSP resmi (`-android12/13/14/15-`). "
+            "Mem-flash *GKI LTS generik berisiko tinggi BOOTLOOP* karena ketidakcocokan modul vendor (`vendor_dlkm`/`vendor_boot`)!\n"
+            "• Jika root (FinaSU/KSU) sudah terpasang & hanya ingin ganti nama kernel → gunakan *🏷️ Rebrand boot.img In-Place* (`/rebrandboot`, aman 100%).\n"
+            "• Jika belum ada root → patch `init_boot.img` (Magisk / KSU LKM) atau compile dari source kernel ROM ini."
+        )
+    elif is_gki:
         rec = "Kernel ini *GKI 5.10+* — bisa langsung pakai *FinaSU Built-in (GKI 5.10–6.12)* atau LKM!"
     elif k_all == "y" and ovl == "y":
         rec = "Kernel ini *SUDAH support FolkPatch / APatch / Aster* tanpa recompile! Anda tetap bisa order jika ingin update *KSUN terbaru* atau *Custom Brand*."
@@ -610,4 +653,177 @@ def build_tcp_module_zip_bytes(algo: str) -> bytes:
         )
         z.writestr("META-INF/com/google/android/updater-script", "#MAGISK\n")
     return buf.getvalue()
+
+
+def rebrand_boot_image_bytes(raw: bytes, new_brand: str, new_builder: str = "") -> dict:
+    """Binary-patch in-place nama brand & builder di boot.img (uncompressed ARM64 Image)
+    tanpa menyentuh VERMAGIC_STRING atau path /lib/firmware/ agar modul vendor .ko tetap aman 100%.
+    """
+    brand = re.sub(r"[^A-Za-z0-9._-]", "", (new_brand or "").strip())[:24]
+    if len(brand) < 2:
+        return {"ok": False, "error": "Nama brand tidak valid (minimal 2 karakter: huruf/angka/`-`/`_`/`.`)."}
+    builder = (new_builder or f"{brand}@Build").strip()[:32]
+
+    if len(raw) < 4096 or raw[:8] != b"ANDROID!":
+        return {"ok": False, "error": "Bukan file Android boot.img yang valid (header ANDROID! tidak ditemukan)."}
+
+    k_sz = struct.unpack("<I", raw[8:12])[0]
+    r_sz = struct.unpack("<I", raw[12:16])[0]
+    hdr_ver = struct.unpack("<I", raw[40:44])[0]
+    page_sz = 4096 if hdr_ver >= 3 else struct.unpack("<I", raw[36:40])[0]
+    if page_sz not in (2048, 4096, 8192, 16384):
+        page_sz = 4096
+    if k_sz == 0 or page_sz + k_sz > len(raw):
+        return {"ok": False, "error": "Ukuran kernel di boot.img tidak valid atau file terpotong."}
+
+    k_slice = raw[page_sz : page_sz + k_sz]
+    if k_slice[:2] == b"\x1f\x8b" or k_slice[:4] == b"\x02\x21\x4c\x18":
+        return {
+            "ok": False,
+            "error": (
+                "Kernel di dalam boot.img terkompresi (`gzip`/`lz4`). "
+                "Fitur Rebrand In-Place saat ini khusus untuk kernel `Image` mentah (GKI / Android 12–16 modern). "
+                "Untuk kernel terkompresi (< 5.10), gunakan menu Recompile Custom Brand."
+            ),
+        }
+
+    kimg = bytearray(k_slice)
+    bm = None
+    for m in re.finditer(rb"Linux version ([^\s\x00]{5,64}) \(([^)\x00]{3,64})\)", kimg):
+        if b"%s" not in m.group(0):
+            bm = m
+            break
+    if not bm:
+        return {"ok": False, "error": "Banner `Linux version ...` tidak ditemukan di kernel Image."}
+
+    old_rel_b = bm.group(1)
+    old_bld_b = bm.group(2)
+    old_rel = old_rel_b.decode("utf-8", errors="ignore")
+    old_bld = old_bld_b.decode("utf-8", errors="ignore")
+
+    # Bangun new_rel dengan panjang <= len(old_rel) agar tidak menggeser offset byte 1 pun
+    # Contoh: "6.6.144-HyperNet-ge67b42bbbb92" -> "6.6.144-AuroraX-ge67b42bbbb92"
+    m_rel = re.match(r"^(\d+\.\d+\.\d+)-([^-]+)(.*)$", old_rel)
+    if m_rel:
+        cand = f"{m_rel.group(1)}-{brand}{m_rel.group(3)}"
+        if len(cand.encode("utf-8")) > len(old_rel_b):
+            # Pangkas suffix hash jika brand baru lebih panjang dari brand lama
+            max_suf = len(old_rel_b) - len(f"{m_rel.group(1)}-{brand}".encode("utf-8"))
+            if max_suf >= 0:
+                cand = f"{m_rel.group(1)}-{brand}{m_rel.group(3)[:max_suf]}"
+            else:
+                cand = f"{m_rel.group(1)}-{brand}"[: len(old_rel_b)]
+    else:
+        cand = f"{old_rel.split('-')[0]}-{brand}"[: len(old_rel_b)]
+    new_rel_b = cand.encode("utf-8")
+    if len(new_rel_b) > len(old_rel_b):
+        return {"ok": False, "error": f"Nama brand terlalu panjang untuk slot release `{old_rel}` (maks {len(old_rel_b)} byte)."}
+
+    new_bld_b = builder.encode("utf-8")
+    if len(new_bld_b) > len(old_bld_b):
+        new_bld_b = new_bld_b[: len(old_bld_b)]
+
+    def _patch_cstr(buf: bytearray, start: int, repls: list[tuple[bytes, bytes]]) -> bool:
+        end = buf.find(b"\x00", start)
+        if end == -1 or end <= start:
+            return False
+        orig = bytes(buf[start:end])
+        upd = orig
+        changed = False
+        for o, n in repls:
+            if o and o in upd:
+                upd = upd.replace(o, n, 1)
+                changed = True
+        if not changed or len(upd) > len(orig):
+            return False
+        buf[start:end] = upd + b"\x00" * (len(orig) - len(upd))
+        return True
+
+    patched_banners = 0
+    # 1) Patch linux_proc_banner ("%s version %s (<old_bld>)...")
+    proc_needle = b"%s version %s (" + old_bld_b + b")"
+    pos = 0
+    while True:
+        idx = kimg.find(proc_needle, pos)
+        if idx == -1:
+            break
+        if _patch_cstr(kimg, idx, [(b"(" + old_bld_b + b")", b"(" + new_bld_b + b")")]):
+            patched_banners += 1
+        pos = idx + len(proc_needle)
+
+    # 2) Patch semua linux_banner ("Linux version <old_rel> (<old_bld>)...")
+    lb_needle = b"Linux version " + old_rel_b + b" (" + old_bld_b + b")"
+    pos = 0
+    while True:
+        idx = kimg.find(lb_needle, pos)
+        if idx == -1:
+            break
+        if _patch_cstr(
+            kimg,
+            idx,
+            [(old_rel_b, new_rel_b), (b"(" + old_bld_b + b")", b"(" + new_bld_b + b")")],
+        ):
+            patched_banners += 1
+        pos = idx + len(lb_needle)
+
+    # 3) Patch standalone init_uts_ns.name.release (\x00<old_rel>\x00) — JANGAN sentuh VERMAGIC_STRING atau /lib/firmware/
+    patched_uts = 0
+    uts_needle = b"\x00" + old_rel_b + b"\x00"
+    pos = 0
+    while True:
+        idx = kimg.find(uts_needle, pos)
+        if idx == -1:
+            break
+        str_start = idx + 1
+        before = bytes(kimg[max(0, str_start - 32) : str_start])
+        after = bytes(kimg[str_start + len(old_rel_b) : str_start + len(old_rel_b) + 24])
+        is_fw_path = b"firmware/" in before
+        is_vermagic = b"SMP" in after or b"mod_unload" in after or b"modversions" in after
+        if not is_fw_path and not is_vermagic:
+            if _patch_cstr(kimg, str_start, [(old_rel_b, new_rel_b)]):
+                patched_uts += 1
+        pos = idx + len(uts_needle)
+
+    if patched_banners == 0 and patched_uts == 0:
+        return {"ok": False, "error": "Tidak ada string banner/UTS yang bisa di-patch dengan aman."}
+
+    # Pastikan VERMAGIC_STRING (jika ada) tetap utuh 100%
+    vermagic_intact = (old_rel_b + b" SMP") in kimg or (old_rel_b + b" preempt") in kimg
+
+    # Rakit ulang boot.img bersih tanpa AVB footer lama yang sudah tidak cocok
+    def _up(n: int) -> int:
+        return ((n + page_sz - 1) // page_sz) * page_sz if n else 0
+
+    hdr = bytearray(raw[:page_sz])
+    if hdr_ver >= 4:
+        struct.pack_into("<I", hdr, 1580, 0)  # signature_size = 0
+        payload_end = page_sz + _up(k_sz) + _up(r_sz)
+    elif hdr_ver == 3:
+        payload_end = page_sz + _up(k_sz) + _up(r_sz)
+    else:
+        s_sz = struct.unpack("<I", raw[24:28])[0]
+        rec_sz = struct.unpack("<I", raw[1632:1636])[0] if hdr_ver >= 1 and len(raw) >= 1660 else 0
+        dtb_sz = struct.unpack("<I", raw[1648:1652])[0] if hdr_ver == 2 and len(raw) >= 1660 else 0
+        payload_end = page_sz + _up(k_sz) + _up(r_sz) + _up(s_sz) + _up(rec_sz) + _up(dtb_sz)
+
+    rest_start = page_sz + _up(k_sz)
+    rest_tail = raw[rest_start : min(len(raw), payload_end)] if payload_end > rest_start else b""
+    k_pad = b"\x00" * (_up(k_sz) - k_sz)
+    out_bytes = bytes(hdr) + bytes(kimg) + k_pad + rest_tail
+
+    ver_res = inspect_boot_bytes(out_bytes)
+    return {
+        "ok": True,
+        "data": out_bytes,
+        "brand": brand,
+        "old_release": old_rel,
+        "new_release": cand,
+        "old_builder": old_bld,
+        "new_builder": new_bld_b.decode("utf-8", errors="ignore"),
+        "patched_banners": patched_banners,
+        "patched_uts": patched_uts,
+        "vermagic_intact": vermagic_intact,
+        "new_banner": ver_res.get("banner", ""),
+    }
+
 

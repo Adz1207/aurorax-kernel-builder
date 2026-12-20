@@ -171,6 +171,7 @@ from aurorax.images import (  # noqa: E402
     detect_kernel_tcp_algos,
     patch_anykernel_tcp_zip,
     build_tcp_module_zip_bytes,
+    rebrand_boot_image_bytes,
 )
 from aurorax import digiflazz as digi  # noqa: E402
 
@@ -223,6 +224,32 @@ class _GroupMentionOnlyMiddleware(BaseMiddleware):
 
 bot.setup_middleware(_GroupMentionOnlyMiddleware())
 user_state = {}
+gki_scan_cache = {}
+GKI_SCAN_TTL = 1800
+
+
+def _save_gki_scan_cache(uid: int, res: dict):
+    if not res or not res.get("ok"):
+        return
+    gki_scan_cache[uid] = {
+        "ts": time.time(),
+        "banner": (res.get("banner") or "")[:160],
+        "ver_tuple": tuple(res.get("ver_tuple") or (0, 0)),
+        "is_gki_kmi": bool(res.get("is_gki_kmi")),
+        "gki_kmi": res.get("gki_kmi") or "",
+        "gki_branch_hint": res.get("gki_branch_hint") or "",
+        "non_gki_modern": bool(res.get("non_gki_modern")),
+    }
+
+
+def _get_gki_scan_cache(uid: int) -> dict | None:
+    ev = gki_scan_cache.get(uid)
+    if not ev:
+        return None
+    if time.time() - ev.get("ts", 0) > GKI_SCAN_TTL:
+        gki_scan_cache.pop(uid, None)
+        return None
+    return ev
 pending_candidates = {}
 active_star_invoices = {}
 fce_lock = threading.Lock()
@@ -1173,6 +1200,7 @@ def build_main_menu(page: int = 0):
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - {fmt_coin(PRICE_SMALI)}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - {fmt_coin(PRICE_EXTRACT)}", callback_data="tool:extract"))
     kb.add(InlineKeyboardButton("🌐 Modifikasi TCP Congestion (AnyKernel / Recompile)", callback_data="tool:tcptweak"))
+    kb.add(InlineKeyboardButton("🏷️ Rebrand boot.img In-Place (Gratis)", callback_data="tool:rebrandboot"))
     kb.row(
         InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
         InlineKeyboardButton("👤 Profil & Referral", callback_data="tool:profile"),
@@ -1384,6 +1412,7 @@ def register_bot_commands():
             BotCommand("lz4", "🗜️ Extract .lz4 → .img Samsung (Gratis)"),
             BotCommand("totar", "📲 Bungkus .img → .tar Siap Odin (Gratis)"),
             BotCommand("tcptweak", "🌐 Modifikasi TCP Congestion (BBR/Westwood/dll)"),
+            BotCommand("rebrandboot", "🏷️ Rebrand nama kernel di boot.img (tanpa recompile)"),
             BotCommand("cekboot", "🔍 Cek boot.img / AnyKernel3 (Gratis)"),
             BotCommand("cekstack", "🩺 Cek Konflik Modul Root (Gratis)"),
             BotCommand("paysupport", "🛟 Bantuan Pembayaran & Refund"),
@@ -4090,7 +4119,8 @@ def ask_gki_su_variant(chat_id: int, msg_id: int = None):
     text = (
         "🔥 *GKI Built-in Root — Khusus Kernel GKI 5.10–6.12*\n"
         "_Compile kernel AOSP GKI resmi (5.10 / 5.15 / 6.1 / 6.6 / 6.12) dengan SU Built-in + output AnyKernel3 ZIP / opsi Odin .tar siap flash._\n\n"
-        "• Cocok untuk semua HP GKI 2.0 (Xiaomi, POCO, Samsung OneUI, OnePlus, Infinix, Realme, dll.) yang memakai kernel `5.10`–`6.12`.\n"
+        "• Cocok untuk HP GKI 2.0 (Xiaomi, POCO, Samsung OneUI, OnePlus, Infinix, Realme, dll.) yang banner kernelnya memuat `-android12/13/14/15/16-`.\n"
+        "• ⚠️ *Bukan untuk Custom Kernel / Non-GKI Modern* (tanpa tag `-androidXX-Y-`, misal `-HyperNet-`/`-qgki-`) karena berisiko *bootloop*. Cek gratis dulu lewat `/cekboot`!\n"
         f"• Harga: Brand *AuroraX* `{fmt_coin(PRICE_AURORA)}` | *Custom Brand* `{fmt_coin(PRICE_CUSTOM_BRAND)}` | Opsi *Odin .tar*: `+{fmt_coin(PRICE_ODIN_TAR)}`.\n\n"
         "Pilih *varian SU Built-in* yang diinginkan:"
     )
@@ -4100,16 +4130,38 @@ def ask_gki_su_variant(chat_id: int, msg_id: int = None):
         bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
 
 
-def ask_gki_finasu_branch(chat_id: int, msg_id: int = None, su_variant: str = "finasu"):
+def ask_gki_finasu_branch(chat_id: int, msg_id: int = None, su_variant: str = "finasu", hint_branch: str = ""):
     su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
     kb = InlineKeyboardMarkup()
     for br, lbl in GKI_FINASU_BRANCHES:
-        kb.add(InlineKeyboardButton(f"🔥 {lbl}", callback_data=f"gkibr:{br}"))
+        mark = " ✅ (Cocok Scan)" if hint_branch and br == hint_branch else ""
+        kb.add(InlineKeyboardButton(f"🔥 {lbl}{mark}", callback_data=f"gkibr:{br}"))
     kb.add(InlineKeyboardButton("⬅️ Ganti Varian SU", callback_data="tool:gkifinasu"))
     text = (
         f"🔥 *GKI {su_lbl} Built-in (5.10–6.12)*\n"
         f"Varian dipilih: *{su_lbl}*\n\n"
         "Pilih versi Android & kernel GKI HP Anda (cek di *Tentang Ponsel → Versi Kernel* atau pakai `🔍 Cek boot.img`):"
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+def _ask_gki_non_gki_guard(chat_id: int, su_variant: str, ev: dict, msg_id: int = None):
+    su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
+    safe_ban = (ev.get("banner") or "-").replace("`", "'")[:110]
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("🏷️ Rebrand boot.img In-Place (Aman, Tanpa Recompile)", callback_data="tool:rebrandboot"))
+    kb.add(InlineKeyboardButton(f"⚠️ Saya Paham Risikonya, Tetap Lanjut GKI {su_lbl}", callback_data=f"gkiconf:proceed:{su_variant}"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+    text = (
+        "🚨 *PERINGATAN NON-GKI MODERN / CUSTOM KMI*\n\n"
+        f"Hasil scan terakhir Anda:\n`{safe_ban}`\n\n"
+        "Kernel ini *tidak memuat tag KMI AOSP resmi* (`-android12/13/14/15/16-`). "
+        "Mem-flash kernel GKI LTS generik pada device ini *berisiko tinggi BOOTLOOP* karena ketidakcocokan modul vendor (`vendor_dlkm`/`vendor_boot`).\n\n"
+        "• Jika FinaSU/KSU sudah terpasang & hanya ingin ganti nama kernel → pilih *Rebrand boot.img In-Place*.\n"
+        "• Jika tetap ingin order GKI LTS generik (wajib uji pakai `fastboot boot` dulu), klik tombol konfirmasi di bawah."
     )
     if msg_id:
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
@@ -4246,9 +4298,83 @@ def cb_gkisu(c):
     su = c.data.split(":", 1)[1]
     if su not in GKI_SU_LABELS:
         return
-    user_state[c.from_user.id] = {"step": "gki_pick_branch", "su_variant": su}
+    ev = _get_gki_scan_cache(c.from_user.id)
     bot.answer_callback_query(c.id)
+    if ev and ev.get("non_gki_modern"):
+        return _ask_gki_non_gki_guard(c.message.chat.id, su, ev, c.message.message_id)
+    user_state[c.from_user.id] = {"step": "gki_pick_branch", "su_variant": su}
+    hint_br = (ev or {}).get("gki_branch_hint", "")
+    ask_gki_finasu_branch(c.message.chat.id, c.message.message_id, su_variant=su, hint_branch=hint_br)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("gkiconf:proceed:"))
+def cb_gki_non_gki_proceed(c):
+    su = c.data.split(":", 2)[2]
+    if su not in GKI_SU_LABELS:
+        return
+    user_state[c.from_user.id] = {"step": "gki_pick_branch", "su_variant": su, "non_gki_confirmed": True}
+    bot.answer_callback_query(c.id, "Konfirmasi risiko diterima.")
     ask_gki_finasu_branch(c.message.chat.id, c.message.message_id, su_variant=su)
+
+
+def ask_rebrand_brand(chat_id: int, msg_id: int = None):
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("🏷️ Pakai Brand AuroraX", callback_data="rebrand:aurora"))
+    kb.add(InlineKeyboardButton("✏️ Custom Brand (Ketik Nama Sendiri)", callback_data="rebrand:custom"))
+    kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
+    text = (
+        "🏷️ *Rebrand `boot.img` In-Place (Gratis & Tanpa Recompile)*\n\n"
+        "• Mengganti nama brand kernel (`uname -r` & *Tentang Ponsel → Versi Kernel*) langsung pada `boot.img` yang sudah ada (misal kernel custom/GKI yang sudah tertanam FinaSU/KSU).\n"
+        "• *Aman 100% dari bootloop modul vendor:* `VERMAGIC_STRING` dan path `/lib/firmware/` dijaga tetap utuh.\n"
+        "• Mendukung `boot.img` Android 12–16 (`Image` mentah, Header v0–v4, maks 135 MB).\n\n"
+        "Pilih brand yang ingin dipasang:"
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.message_handler(commands=["rebrandboot"])
+def cmd_rebrandboot(msg):
+    user_state.pop(msg.from_user.id, None)
+    ask_rebrand_brand(msg.chat.id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:rebrandboot")
+def cb_tool_rebrandboot(c):
+    user_state.pop(c.from_user.id, None)
+    bot.answer_callback_query(c.id)
+    ask_rebrand_brand(c.message.chat.id, c.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("rebrand:"))
+def cb_rebrand_brand(c):
+    choice = c.data.split(":", 1)[1]
+    bot.answer_callback_query(c.id)
+    if choice == "aurora":
+        user_state[c.from_user.id] = {"step": "wait_rebrand_boot", "rebrand_name": "AuroraX"}
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:rebrandboot"))
+        bot.edit_message_text(
+            "🏷️ Brand dipilih: *AuroraX*\n\n"
+            "Sekarang kirim file `boot.img` (sebagai *Document/File*, maks 135 MB) ke chat ini.",
+            c.message.chat.id,
+            c.message.message_id,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+    elif choice == "custom":
+        user_state[c.from_user.id] = {"step": "wait_rebrand_brand"}
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:rebrandboot"))
+        bot.edit_message_text(
+            "✏️ Ketik *nama brand* yang diinginkan (2–24 karakter: huruf, angka, `-`, `_`, `.`, tanpa spasi).\nContoh: `AuroraX` atau `VortexX`",
+            c.message.chat.id,
+            c.message.message_id,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("gkibr:"))
@@ -5034,6 +5160,62 @@ def handle_document(msg):
         threading.Thread(target=_process_lz4_one, daemon=True).start()
         return
 
+    if st and st.get("step") == "wait_rebrand_boot":
+        if not fname.endswith((".img", ".win")):
+            return bot.reply_to(msg, "Kirim file `boot.img` (ekstensi `.img`) sebagai *Document/File*.", parse_mode="Markdown")
+        if doc.file_size and doc.file_size > 135 * 1024 * 1024:
+            return bot.reply_to(msg, "File `boot.img` terlalu besar (> 135 MB).", parse_mode="Markdown")
+        brand_nm = st.get("rebrand_name") or "AuroraX"
+        wait_m = bot.reply_to(msg, f"🏷️ Mem-patch brand *{brand_nm}* ke `boot.img` (menjaga `VERMAGIC_STRING` tetap utuh)...", parse_mode="Markdown")
+
+        def _do_rebrand_boot():
+            tmp_dir = tempfile.mkdtemp(prefix="rebrand_")
+            try:
+                if doc.file_size and doc.file_size > 19 * 1024 * 1024:
+                    raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=136 * 1024 * 1024)
+                else:
+                    fi = bot.get_file(doc.file_id)
+                    raw = bot.download_file(fi.file_path)
+                res = rebrand_boot_image_bytes(raw, brand_nm)
+                del raw
+                if not res.get("ok"):
+                    safe_e = str(res.get("error") or "Gagal patch").replace("`", "'")
+                    return bot.edit_message_text(f"❌ Gagal rebrand `boot.img`: {safe_e}", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+                out_name = f"boot_{res['brand']}.img"
+                out_path = os.path.join(tmp_dir, out_name)
+                with open(out_path, "wb") as f:
+                    f.write(res["data"])
+                fsize = len(res["data"])
+                cap = (
+                    f"✅ *Rebrand `boot.img` Selesai!*\n"
+                    f"• Release lama: `{res['old_release']}`\n"
+                    f"• Release baru: `{res['new_release']}`\n"
+                    f"• Builder baru: `{res['new_builder']}`\n"
+                    f"• `VERMAGIC_STRING` modul vendor: *Utuh 100%*\n"
+                    f"• Ukuran: `{fsize/1024/1024:.2f} MB`\n\n"
+                    "🛡️ *Cara Uji & Flash Aman:*\n"
+                    f"1. Uji sementara: `fastboot boot {out_name}`\n"
+                    f"2. Jika normal: `fastboot flash boot {out_name}`"
+                )
+                if fsize > 49 * 1024 * 1024:
+                    send_large_via_telethon(msg.chat.id, out_path, cap)
+                else:
+                    with open(out_path, "rb") as f:
+                        bot.send_document(msg.chat.id, f, caption=cap, parse_mode="Markdown", visible_file_name=out_name)
+                user_state.pop(uid, None)
+                try:
+                    bot.delete_message(wait_m.chat.id, wait_m.message_id)
+                except Exception:
+                    pass
+            except Exception as e:
+                safe_e = str(e).replace("`", "'")[:180]
+                bot.edit_message_text(f"❌ Error rebrand `boot.img`: `{safe_e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        threading.Thread(target=_do_rebrand_boot, daemon=True).start()
+        return
+
     if not (st and st.get("step") == "wait_boot_scan") and not fname.endswith((".img", ".win", ".zip")):
         return
     is_zip = fname.endswith(".zip")
@@ -5052,6 +5234,7 @@ def handle_document(msg):
         res = {"ok": False, "error": str(e)}
     kb = InlineKeyboardMarkup()
     if res["ok"]:
+        _save_gki_scan_cache(uid, res)
         user_state[uid] = {
             "step": "scanned",
             "scanned_banner": res["banner"][:150],
@@ -5060,7 +5243,13 @@ def handle_document(msg):
         if res["ver_tuple"] < (5, 10):
             kb.add(InlineKeyboardButton("🚀 Lanjut Order Recompile (Pakai Info Ini)", callback_data="fromscan:order"))
         elif res["ver_tuple"] >= (5, 10):
-            kb.add(InlineKeyboardButton("🔥 Order FinaSU Built-in (GKI 5.10–6.12)", callback_data="tool:gkifinasu"))
+            if res.get("non_gki_modern"):
+                kb.add(InlineKeyboardButton("🏷️ Rebrand boot.img In-Place (Aman)", callback_data="tool:rebrandboot"))
+                kb.add(InlineKeyboardButton("⚠️ Tetap Order GKI Built-in (Risiko Bootloop)", callback_data="tool:gkifinasu"))
+            else:
+                kmi_lbl = f" ({res['gki_kmi']})" if res.get("gki_kmi") else " (GKI 5.10–6.12)"
+                kb.add(InlineKeyboardButton(f"🔥 Order GKI Built-in{kmi_lbl}", callback_data="tool:gkifinasu"))
+                kb.add(InlineKeyboardButton("🏷️ Rebrand boot.img In-Place (Gratis)", callback_data="tool:rebrandboot"))
     kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="back:menu"))
     bot.edit_message_text(format_scan_report(res), wait_m.chat.id, wait_m.message_id, parse_mode="Markdown", reply_markup=kb)
 
@@ -5734,6 +5923,20 @@ def handle_text(msg):
         kb.add(InlineKeyboardButton("🩺 Cek Stack Lagi", callback_data="tool:cekstack"))
         kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
         return bot.reply_to(msg, analyze_root_stack(txt), parse_mode="Markdown", reply_markup=kb)
+
+    if step == "wait_rebrand_brand":
+        if not SAFE_BRAND.match(txt):
+            return bot.reply_to(msg, "Nama brand tidak valid. Gunakan 2–24 karakter (huruf/angka/`-`/`_`/`.`), tanpa spasi.")
+        st["rebrand_name"] = txt
+        st["step"] = "wait_rebrand_boot"
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("⬅️ Kembali", callback_data="tool:rebrandboot"))
+        return bot.reply_to(
+            msg,
+            f"🏷️ Brand dipilih: *{txt}*\n\nSekarang kirim file `boot.img` (sebagai *Document/File*, maks 135 MB) ke chat ini.",
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
 
     if step == "wait_gkifinasu_custom_brand":
         if not SAFE_BRAND.match(txt):
