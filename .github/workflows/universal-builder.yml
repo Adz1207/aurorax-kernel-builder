@@ -882,7 +882,15 @@ jobs:
           [ -n "$PROF_KCF" ] && KCF="$KCF $PROF_KCF"
           PROF_IMG=$(printf '%s\n' "$P" | jq -r '.image // empty' 2>/dev/null || true)
           BUILD_IMG="${PROF_IMG:-$IMAGE}"
-          make -j"$(nproc)" $MAKE_ARGS KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tee -a build.log || {
+          EXTRA_MAKE=""
+          [ -f arch/arm64/configs/vendor/grass.config ] && EXTRA_MAKE="ONEUI=1"
+          # Pre-generate security/selinux/flask.h before parallel build so drivers/kernelsu never races with security/selinux
+          if grep -qx "CONFIG_SECURITY_SELINUX=y" out/.config && [ -f security/selinux/Makefile ]; then
+            echo "Pre-generating SELinux headers (flask.h / av_permissions.h)..."
+            make $MAKE_ARGS $EXTRA_MAKE KCFLAGS="$KCF" security/selinux/flask.h 2>&1 | tee -a build.log || \
+              make -j"$(nproc)" $MAKE_ARGS $EXTRA_MAKE KCFLAGS="$KCF" security/selinux/ 2>&1 | tee -a build.log || true
+          fi
+          make -j"$(nproc)" $MAKE_ARGS $EXTRA_MAKE KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tee -a build.log || {
             echo "=== Retry single-thread untuk error yang bersih ==="
             make -j1 $MAKE_ARGS KCFLAGS="$KCF" "$BUILD_IMG" 2>&1 | tail -n 80 | tee -a build.log
             exit 1
