@@ -385,6 +385,11 @@ jobs:
           if [ -f drivers/android/binder.c ] && grep -q 'BINDER_DEBUG_ENTRY(count);' drivers/android/binder.c && ! grep -q '#define BINDER_DEBUG_ENTRY' drivers/android/binder.c; then
             sed -i 's/BINDER_DEBUG_ENTRY(count);/DEFINE_SHOW_ATTRIBUTE(binder_count);/' drivers/android/binder.c
           fi
+          # Fix undefined exynos_ufs_fmp_config on Exynos9611 when ufs-exynos.c calls it but ufs-exynos-fmp.o is guarded by SMU/FMP
+          if [ -f drivers/scsi/ufs/Makefile ] && [ -f drivers/scsi/ufs/ufs-exynos-fmp.c ] && grep -q 'filter \$(CONFIG_SCSI_UFS_EXYNOS_SMU) \$(CONFIG_SCSI_UFS_EXYNOS_FMP)' drivers/scsi/ufs/Makefile; then
+            sed -i 's/filter \$(CONFIG_SCSI_UFS_EXYNOS_SMU) \$(CONFIG_SCSI_UFS_EXYNOS_FMP)/filter $(CONFIG_SCSI_UFS_EXYNOS) $(CONFIG_SCSI_UFS_EXYNOS_SMU) $(CONFIG_SCSI_UFS_EXYNOS_FMP)/' drivers/scsi/ufs/Makefile
+            echo "Patched drivers/scsi/ufs/Makefile to always link ufs-exynos-fmp.o with CONFIG_SCSI_UFS_EXYNOS"
+          fi
           # Fix legacy 1-arg wakeup_source_register(name) calls when pm_wakeup.h uses 2-arg (struct device *dev, const char *name)
           if [ -f include/linux/pm_wakeup.h ] && grep -q 'wakeup_source_register(struct device \*dev' include/linux/pm_wakeup.h; then
             python3 - << 'EOF'
