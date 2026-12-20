@@ -369,6 +369,18 @@ jobs:
           if [ -f drivers/android/binder.c ] && grep -q 'BINDER_DEBUG_ENTRY(count);' drivers/android/binder.c && ! grep -q '#define BINDER_DEBUG_ENTRY' drivers/android/binder.c; then
             sed -i 's/BINDER_DEBUG_ENTRY(count);/DEFINE_SHOW_ATTRIBUTE(binder_count);/' drivers/android/binder.c
           fi
+          # Clean broken/pre-existing nested drivers/android/kernelsu references (e.g. Exynos9611 Grass Kernel)
+          for kc in drivers/android/Kconfig drivers/Kconfig; do
+            if [ -f "$kc" ] && grep -q 'drivers/android/kernelsu/Kconfig' "$kc"; then
+              sed -i '/drivers\/android\/kernelsu\/Kconfig/d' "$kc"
+              echo "Removed stale drivers/android/kernelsu/Kconfig from $kc"
+            fi
+          done
+          if [ -f drivers/android/Makefile ] && grep -q 'kernelsu' drivers/android/Makefile; then
+            sed -i '/kernelsu/d' drivers/android/Makefile
+            echo "Removed stale kernelsu entry from drivers/android/Makefile"
+          fi
+          rm -rf drivers/android/kernelsu
           if [ "$MODE" = "ksun" ]; then
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
             KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
@@ -666,6 +678,12 @@ jobs:
             make $MAKE_ARGS vendor/trinket-perf_defconfig vendor/xiaomi-trinket.config vendor/ginkgo.config
           elif [ "$DEFCONFIG" = "vendor/atoll-perf_defconfig" ] && [ -f arch/arm64/configs/vendor/xiaomi/miatoll_defconfig ]; then
             make $MAKE_ARGS vendor/xiaomi/miatoll_defconfig
+          elif [ -f arch/arm64/configs/vendor/grass.config ] && [ -f "arch/arm64/configs/$DEFCONFIG" ]; then
+            DEV_CFG="${DEFCONFIG%_defconfig}.config"
+            EXTRA_CFGS="vendor/grass.config"
+            [ -f "arch/arm64/configs/$DEV_CFG" ] && EXTRA_CFGS="$EXTRA_CFGS $DEV_CFG"
+            echo "Grass Exynos9611 detected -> make $DEFCONFIG $EXTRA_CFGS (ONEUI=1)"
+            make $MAKE_ARGS ONEUI=1 "$DEFCONFIG" $EXTRA_CFGS
           else
             [ -f "arch/arm64/configs/$DEFCONFIG" ] || {
               echo "GAGAL: defconfig '$DEFCONFIG' tidak ada. Isi arch/arm64/configs:"
