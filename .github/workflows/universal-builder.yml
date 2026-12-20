@@ -876,14 +876,23 @@ jobs:
           if grep -qE '^CONFIG_BIG_CPU_MASK=(""|)$' out/.config; then
             ./scripts/config --file out/.config --set-val BIG_CPU_MASK 240
           fi
+          if grep -q 'config SECURITY_SELINUX_SIDTAB_HASH_BITS' security/selinux/Kconfig 2>/dev/null; then
+            ./scripts/config --file out/.config --enable SECURITY --enable SECURITY_SELINUX --set-val SECURITY_SELINUX_SIDTAB_HASH_BITS 9
+          fi
           make $MAKE_ARGS olddefconfig </dev/null
           if grep -qE '^CONFIG_LITTLE_CPU_MASK=(""|)$' out/.config; then
             ./scripts/config --file out/.config --set-val LITTLE_CPU_MASK 15
-            make $MAKE_ARGS olddefconfig </dev/null || true
+            if grep -q 'config SECURITY_SELINUX_SIDTAB_HASH_BITS' security/selinux/Kconfig 2>/dev/null; then
+            ./scripts/config --file out/.config --enable SECURITY --enable SECURITY_SELINUX --set-val SECURITY_SELINUX_SIDTAB_HASH_BITS 9
+          fi
+          make $MAKE_ARGS olddefconfig </dev/null || true
           fi
           if grep -qE '^CONFIG_BIG_CPU_MASK=(""|)$' out/.config; then
             ./scripts/config --file out/.config --set-val BIG_CPU_MASK 240
-            make $MAKE_ARGS olddefconfig </dev/null || true
+            if grep -q 'config SECURITY_SELINUX_SIDTAB_HASH_BITS' security/selinux/Kconfig 2>/dev/null; then
+            ./scripts/config --file out/.config --enable SECURITY --enable SECURITY_SELINUX --set-val SECURITY_SELINUX_SIDTAB_HASH_BITS 9
+          fi
+          make $MAKE_ARGS olddefconfig </dev/null || true
           fi
           echo "=== Verifikasi Config ==="
           grep -E "CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_OVERLAY_FS" out/.config
@@ -910,6 +919,9 @@ jobs:
           KCF="-Wno-error -Wno-unknown-warning-option -Wno-error=int-conversion -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=incompatible-pointer-types"
           PROF_KCF=$(printf '%s\n' "$P" | jq -r '.kcflags // empty' 2>/dev/null || true)
           [ -n "$PROF_KCF" ] && KCF="$KCF $PROF_KCF"
+          if [ -f security/selinux/ss/sidtab.h ] && grep -q 'CONFIG_SECURITY_SELINUX_SIDTAB_HASH_BITS' security/selinux/ss/sidtab.h; then
+            grep -q 'CONFIG_SECURITY_SELINUX_SIDTAB_HASH_BITS=' out/.config 2>/dev/null || KCF="$KCF -DCONFIG_SECURITY_SELINUX_SIDTAB_HASH_BITS=9"
+          fi
           PROF_IMG=$(printf '%s\n' "$P" | jq -r '.image // empty' 2>/dev/null || true)
           BUILD_IMG="${PROF_IMG:-$IMAGE}"
           EXTRA_MAKE=""
