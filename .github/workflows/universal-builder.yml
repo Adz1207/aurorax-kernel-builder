@@ -760,6 +760,10 @@ jobs:
             --enable KALLSYMS \
             --enable KALLSYMS_ALL \
             --enable OVERLAY_FS \
+            --enable AUDIT \
+            --enable SECURITY \
+            --enable SECURITY_NETWORK \
+            --enable SECURITY_SELINUX \
             --enable SECTION_MISMATCH_WARN_ONLY \
             --disable DEBUG_INFO \
             --disable DEBUG_INFO_DWARF4 \
@@ -923,6 +927,7 @@ jobs:
           echo "=== Verifikasi Config ==="
           grep -E "CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_OVERLAY_FS" out/.config
           grep -qx "CONFIG_KALLSYMS_ALL=y" out/.config || { echo "GAGAL: CONFIG_KALLSYMS_ALL tidak aktif!"; exit 1; }
+          grep -qx "CONFIG_SECURITY_SELINUX=y" out/.config || { echo "GAGAL: CONFIG_SECURITY_SELINUX tidak aktif (cek CONFIG_AUDIT)!"; exit 1; }
           if [ "$MODE" = "ksun" ] || [ "$MODE" = "bakasu" ] || [ "$MODE" = "finasu" ]; then
             grep -qx "CONFIG_KSU=y" out/.config || { echo "GAGAL: CONFIG_KSU tidak aktif!"; exit 1; }
           fi
