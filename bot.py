@@ -194,19 +194,33 @@ def _get_bot_username() -> str:
 
 _GROUP_ADMIN_CACHE = {}
 _GROUP_ADMIN_TTL = 120
+_TOPIC_MGMT_CMDS = {"setbottopic", "delbottopic", "listbottopic", "setarchive", "listarchive"}
 
 
-def _is_command_for_this_bot(message) -> bool:
-    """True bila pesan diawali tanda command (/cmd atau /cmd@bot_ini), bukan /cmd@bot_lain."""
+def _get_allowed_topics(chat_id: int) -> set[str]:
+    raw = (get_setting(f"bot_allowed_topics_{chat_id}", "") or "").strip()
+    if not raw:
+        return set()
+    return {t.strip() for t in raw.split(",") if t.strip()}
+
+
+def _save_allowed_topics(chat_id: int, topics: set[str]):
+    val = ",".join(sorted(topics, key=lambda x: int(x) if x.isdigit() else 0))
+    set_setting(f"bot_allowed_topics_{chat_id}", val)
+
+
+def _extract_command_for_this_bot(message) -> str:
+    """Kembalikan nama command (lowercase) bila pesan diawali /cmd atau /cmd@bot_ini; kosong bila bukan."""
     content = (getattr(message, "text", None) or getattr(message, "caption", None) or "").lstrip()
     m = re.match(r"^/([A-Za-z0-9_]+)(?:@([A-Za-z0-9_]+))?(?:\s|$)", content)
     if not m:
-        return False
+        return ""
     target_bot = (m.group(2) or "").lower()
-    if not target_bot:
-        return True
-    uname = _get_bot_username()
-    return bool(uname and target_bot == uname)
+    if target_bot:
+        uname = _get_bot_username()
+        if not (uname and target_bot == uname):
+            return ""
+    return m.group(1).lower()
 
 
 def _is_group_admin_or_owner(message) -> bool:
@@ -241,7 +255,7 @@ def _is_group_admin_or_owner(message) -> bool:
 
 
 class _GroupAdminCommandMiddleware(BaseMiddleware):
-    """Di grup/supergroup, hanya respon pesan command (/...) dari admin grup atau owner bot."""
+    """Di grup/supergroup, hanya respon /command dari admin/owner dan (jika diset) hanya di topic yang diizinkan."""
 
     def __init__(self):
         super().__init__()
@@ -253,10 +267,17 @@ class _GroupAdminCommandMiddleware(BaseMiddleware):
             chat = getattr(message, "chat", None)
             if not chat or getattr(chat, "type", "private") not in ("group", "supergroup"):
                 return None
-            if not _is_command_for_this_bot(message):
+            cmd = _extract_command_for_this_bot(message)
+            if not cmd:
                 return CancelUpdate()
             if not _is_group_admin_or_owner(message):
                 return CancelUpdate()
+            if cmd not in _TOPIC_MGMT_CMDS:
+                allowed = _get_allowed_topics(chat.id)
+                if allowed:
+                    tid = str(getattr(message, "message_thread_id", None) or 0)
+                    if tid not in allowed:
+                        return CancelUpdate()
             return None
         except Exception as e:
             print(f"[GroupMiddleware] error: {e}", flush=True)
@@ -3838,6 +3859,60 @@ def cmd_gettopic(msg):
         "`/setarchive xiaomi` | `samsung` | `transsion` | `gki` | `other`",
         parse_mode="Markdown",
     )
+
+
+@bot.message_handler(commands=["setbottopic", "delbottopic", "listbottopic"])
+def cmd_bottopic(msg):
+    if msg.chat.type not in ("group", "supergroup"):
+        return bot.reply_to(msg, "Perintah ini khusus dijalankan di dalam Topic grup/supergroup.")
+    if not _is_group_admin_or_owner(msg):
+        return
+    cmd = _extract_command_for_this_bot(msg)
+    cid = msg.chat.id
+    tid = str(getattr(msg, "message_thread_id", None) or 0)
+    allowed = _get_allowed_topics(cid)
+
+    if cmd == "listbottopic":
+        if not allowed:
+            return bot.reply_to(
+                msg,
+                "📌 *Filter Topic Bot:* Belum dikunci (bot merespon command admin di semua topic).\n"
+                "Ketik `/setbottopic` di dalam topic yang diinginkan untuk mengunci respon bot ke topic tersebut.",
+                parse_mode="Markdown",
+            )
+        tlist = ", ".join(f"`{t}`" + (" (General)" if t == "0" else "") for t in sorted(allowed, key=lambda x: int(x) if x.isdigit() else 0))
+        return bot.reply_to(
+            msg,
+            f"📌 *Topic Diizinkan di Grup Ini:*\n{tlist}\n\n"
+            f"• Topic saat ini: `{tid}`\n"
+            "• Tambah topic ini: `/setbottopic`\n"
+            "• Hapus topic ini: `/delbottopic` | Reset semua: `/delbottopic all`",
+            parse_mode="Markdown",
+        )
+
+    if cmd == "setbottopic":
+        allowed.add(tid)
+        _save_allowed_topics(cid, allowed)
+        tlist = ", ".join(f"`{t}`" for t in sorted(allowed, key=lambda x: int(x) if x.isdigit() else 0))
+        return bot.reply_to(
+            msg,
+            f"✅ *Topic Bot Dikunci!*\n• Topic ID `{tid}` ditambahkan ke daftar izin grup ini.\n"
+            f"• Daftar topic aktif: {tlist}\n\n"
+            "Di luar topic di atas, bot tidak akan merespon command apa pun di grup ini (kecuali `/setbottopic`, `/delbottopic`, `/listbottopic`).",
+            parse_mode="Markdown",
+        )
+
+    if cmd == "delbottopic":
+        parts = (msg.text or "").split()
+        if len(parts) >= 2 and parts[1].lower() == "all":
+            _save_allowed_topics(cid, set())
+            return bot.reply_to(msg, "✅ Kunci topic direset. Bot kembali merespon command admin di semua topic grup ini.")
+        if tid in allowed:
+            allowed.discard(tid)
+            _save_allowed_topics(cid, allowed)
+            rem = ", ".join(f"`{t}`" for t in sorted(allowed, key=lambda x: int(x) if x.isdigit() else 0)) or "_kosong (semua topic terbuka)_"
+            return bot.reply_to(msg, f"✅ Topic ID `{tid}` dihapus dari daftar izin.\nSisa topic aktif: {rem}", parse_mode="Markdown")
+        return bot.reply_to(msg, f"Topic ID `{tid}` memang tidak ada di daftar izin.", parse_mode="Markdown")
 
 
 @bot.message_handler(commands=["setarchive"])
