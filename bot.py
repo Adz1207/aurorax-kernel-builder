@@ -244,17 +244,23 @@ class _GroupAdminCommandMiddleware(BaseMiddleware):
     """Di grup/supergroup, hanya respon pesan command (/...) dari admin grup atau owner bot."""
 
     def __init__(self):
+        super().__init__()
+        self.update_sensitive = False
         self.update_types = ["message", "edited_message"]
 
     def pre_process(self, message, data):
-        chat = getattr(message, "chat", None)
-        if not chat or getattr(chat, "type", "private") not in ("group", "supergroup"):
+        try:
+            chat = getattr(message, "chat", None)
+            if not chat or getattr(chat, "type", "private") not in ("group", "supergroup"):
+                return None
+            if not _is_command_for_this_bot(message):
+                return CancelUpdate()
+            if not _is_group_admin_or_owner(message):
+                return CancelUpdate()
             return None
-        if not _is_command_for_this_bot(message):
-            return CancelUpdate()
-        if not _is_group_admin_or_owner(message):
-            return CancelUpdate()
-        return None
+        except Exception as e:
+            print(f"[GroupMiddleware] error: {e}", flush=True)
+            return None
 
     def post_process(self, message, data, exception):
         return None
