@@ -1088,38 +1088,42 @@ jobs:
           if [ "${OUTPUT_FMT:-zip}" = "tar" ] && [ -n "${BOOT_SOURCE:-}" ]; then
             echo "=== Merakit Odin .tar dari stock boot.img pemesan ==="
             mkdir -p odin_work
-            curl -fL --retry 3 --max-time 180 --max-filesize 268435456 "$BOOT_SOURCE" -o odin_work/raw_input \
-              || { echo "GAGAL: gagal mengunduh boot.img stock pemesan untuk Odin .tar" | tee -a build.log; exit 1; }
-            MAGIC=$(od -An -tx1 -N4 odin_work/raw_input | tr -d ' \n')
-            if [ "$MAGIC" = "04224d18" ]; then
-              lz4 -d -f odin_work/raw_input odin_work/stock_boot.img
-            elif [ "${MAGIC:0:4}" = "1f8b" ]; then
-              gzip -dc odin_work/raw_input > odin_work/stock_boot.img
+            if ! curl -fL --retry 3 --max-time 180 --max-filesize 268435456 "$BOOT_SOURCE" -o odin_work/raw_input; then
+              echo "::warning::Link boot.img stock pemesan sudah kedaluwarsa/tidak dapat diunduh; AnyKernel3 .zip tetap dikirim tanpa Odin .tar." | tee -a build.log
             else
-              cp odin_work/raw_input odin_work/stock_boot.img
+              MAGIC=$(od -An -tx1 -N4 odin_work/raw_input | tr -d ' \n')
+              if [ "$MAGIC" = "04224d18" ]; then
+                lz4 -d -f odin_work/raw_input odin_work/stock_boot.img
+              elif [ "${MAGIC:0:4}" = "1f8b" ]; then
+                gzip -dc odin_work/raw_input > odin_work/stock_boot.img
+              else
+                cp odin_work/raw_input odin_work/stock_boot.img
+              fi
+              if ! head -c 8 odin_work/stock_boot.img | grep -q "ANDROID!"; then
+                echo "::warning::File stock boot.img pemesan tidak valid (header ANDROID! tidak ditemukan); AnyKernel3 .zip tetap dikirim tanpa Odin .tar." | tee -a build.log
+              else
+                curl -fL --retry 3 --max-time 120 \
+                  "https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk" \
+                  -o odin_work/magisk.apk \
+                  || { echo "GAGAL: gagal mengunduh magiskboot resmi (Magisk v28.1)" | tee -a build.log; exit 1; }
+                unzip -p odin_work/magisk.apk lib/x86_64/libmagiskboot.so > odin_work/magiskboot
+                chmod +x odin_work/magiskboot
+                (
+                  cd odin_work
+                  ./magiskboot unpack stock_boot.img
+                  cp "../$BOOT/$IMG" kernel
+                  ./magiskboot repack stock_boot.img
+                  mv new-boot.img boot.img
+                  head -c 8 boot.img | grep -q "ANDROID!"
+                  BSIZE=$(stat -c%s boot.img)
+                  [ "$BSIZE" -gt 4000000 ] || { echo "GAGAL: ukuran boot.img hasil repack terlalu kecil ($BSIZE B)"; exit 1; }
+                  tar -H ustar -cf "../AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}-Odin.tar" boot.img
+                ) || { echo "GAGAL: repack magiskboot / pembuatan Odin .tar gagal" | tee -a build.log; exit 1; }
+                OUTTAR="AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}-Odin.tar"
+                TSIZE=$(stat -c%s "$OUTTAR")
+                echo "=== Verifikasi Odin .tar Lolos: $OUTTAR ($TSIZE B) ==="
+              fi
             fi
-            head -c 8 odin_work/stock_boot.img | grep -q "ANDROID!" \
-              || { echo "GAGAL: file stock boot.img pemesan tidak valid (header ANDROID! tidak ditemukan)" | tee -a build.log; exit 1; }
-            curl -fL --retry 3 --max-time 120 \
-              "https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk" \
-              -o odin_work/magisk.apk \
-              || { echo "GAGAL: gagal mengunduh magiskboot resmi (Magisk v28.1)" | tee -a build.log; exit 1; }
-            unzip -p odin_work/magisk.apk lib/x86_64/libmagiskboot.so > odin_work/magiskboot
-            chmod +x odin_work/magiskboot
-            (
-              cd odin_work
-              ./magiskboot unpack stock_boot.img
-              cp "../$BOOT/$IMG" kernel
-              ./magiskboot repack stock_boot.img
-              mv new-boot.img boot.img
-              head -c 8 boot.img | grep -q "ANDROID!"
-              BSIZE=$(stat -c%s boot.img)
-              [ "$BSIZE" -gt 4000000 ] || { echo "GAGAL: ukuran boot.img hasil repack terlalu kecil ($BSIZE B)"; exit 1; }
-              tar -H ustar -cf "../AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}-Odin.tar" boot.img
-            ) || { echo "GAGAL: repack magiskboot / pembuatan Odin .tar gagal" | tee -a build.log; exit 1; }
-            OUTTAR="AuroraX-${CODE}-${KREL}-${MODE}-${BRAND}-${TODAY}-Odin.tar"
-            TSIZE=$(stat -c%s "$OUTTAR")
-            echo "=== Verifikasi Odin .tar Lolos: $OUTTAR ($TSIZE B) ==="
           fi
           {
             echo "outzip=$OUTZIP"
