@@ -470,29 +470,117 @@ jobs:
                 sed -i 's/^#ifdef CONFIG_KSU$/#if defined(CONFIG_KSU) \&\& defined(CONFIG_KSU_MANUAL_HOOK)/' "$hf"
               fi
             done
-            # If kernel already has legacy manual hooks (fs/exec.c) but lacks KSUN v3.4+ ksu_handle_sys_reboot in kernel/reboot.c, inject it cleanly
-            if [ -f fs/exec.c ] && [ -f kernel/reboot.c ] && grep -q "ksu_handle_execveat" fs/exec.c && ! grep -q "ksu_handle_sys_reboot" kernel/reboot.c; then
+            # For non-GKI (< 5.10): auto-inject KSUN manual hooks (execveat, faccessat, stat, newfstat_ret, fstat64_ret, sys_reboot)
+            # so KSU_MANUAL_HOOK works reliably even when CONFIG_STRICT_KERNEL_RWX=y breaks KSU_SYSCALL_TABLE_HOOK
+            if [ "${KMAJ:-4}" -lt 5 ] || { [ "${KMAJ:-4}" -eq 5 ] && [ "${KMIN:-4}" -lt 10 ]; }; then
               KMAJ="${KMAJ:-4}" KMIN="${KMIN:-19}" python3 - << 'EOF'
-          import os, sys
-          p = "kernel/reboot.c"
-          s = open(p).read()
-          decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
-          hook = "\t#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n\t#endif\n"
-          anchor_fn = "SYSCALL_DEFINE4(reboot,"
-          anchor_body = "if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))"
-          if anchor_fn in s and anchor_body in s:
+          import os, re, sys
+
+          def inject_once(path, symbol, patch_fn, required=False):
+              if not os.path.isfile(path):
+                  return
+              src = open(path, "r", encoding="utf-8", errors="ignore").read()
+              if symbol in src:
+                  print(f"[KSUN] {symbol} sudah ada di {path}")
+                  return
+              new_src = patch_fn(src)
+              if new_src is None or new_src == src:
+                  msg = f"[KSUN] anchor {symbol} tidak ditemukan di {path}"
+                  if required:
+                      sys.exit(f"GAGAL: {msg}")
+                  print(f"::warning::{msg}", flush=True)
+                  return
+              open(path, "w", encoding="utf-8").write(new_src)
+              print(f"[KSUN] Injected {symbol} into {path}")
+
+          def patch_exec(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif\n\n"
+              m = re.search(r"(static int do_execveat_common\s*\([^)]*\)\s*\{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl + s[m.start():]
+              m2 = re.search(r"if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\)", s[m.start():])
+              if not m2:
+                  return None
+              pos = m.start() + m2.start()
+              hook = "#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n\t"
+              return s[:pos] + hook + s[pos:]
+
+          def patch_faccessat(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n"
+              m = re.search(r"((?:long|int)\s+do_faccessat\s*\([^)]*\)\s*\{|SYSCALL_DEFINE3\s*\(\s*faccessat\s*,[^)]*\)\s*\{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl + s[m.start():]
+              body_start = m.start() + len(decl) + len(m.group(1))
+              m2 = re.search(r"\n\t(if\s*\(|res\s*=|lookup_flags\s*=)", s[body_start:body_start+1200])
+              if not m2:
+                  return None
+              pos = body_start + m2.start()
+              hook = "\n#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif"
+              return s[:pos] + hook + s[pos:]
+
+          def patch_stat(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\n"
+              m = re.search(r"(int\s+(?:vfs_statx|vfs_fstatat)\s*\([^)]*\)\s*\{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl + s[m.start():]
+              body_start = m.start() + len(decl) + len(m.group(1))
+              m_if = re.search(r"\n\tif\s*\(", s[body_start:body_start+1200])
+              if not m_if:
+                  return None
+              pos = body_start + m_if.start()
+              hook = "\n#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif"
+              if "vfs_fstatat" in m.group(1) and ", int flag)" in m.group(1):
+                  hook = hook.replace("&flags", "&flag")
+              return s[:pos] + hook + s[pos:]
+
+          def patch_syscall_stat_ret(s, sc_name, fn_name, decl_line):
+              m = re.search(rf"(SYSCALL_DEFINE2\s*\(\s*{sc_name}\s*,[^)]*\)\s*\{{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl_line + s[m.start():]
+              body_start = m.start() + len(decl_line) + len(m.group(1))
+              m_ret = re.search(r"\n\treturn error;", s[body_start:body_start+800])
+              if not m_ret:
+                  return None
+              pos = body_start + m_ret.start()
+              hook = f"\n#ifdef CONFIG_KSU_MANUAL_HOOK\n\t{fn_name}(&fd, &statbuf);\n#endif"
+              return s[:pos] + hook + s[pos:]
+
+          def patch_reboot(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
+              anchor_fn = "SYSCALL_DEFINE4(reboot,"
+              anchor_body = "if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))"
+              if anchor_fn not in s or anchor_body not in s:
+                  return None
               s = s.replace(anchor_fn, decl + anchor_fn, 1)
-              s = s.replace(anchor_body, hook + "\t" + anchor_body, 1)
-              open(p, "w").write(s)
-              print("Injected ksu_handle_sys_reboot manual hook into kernel/reboot.c")
-          else:
-              missing = [a for a in (anchor_fn, anchor_body) if a not in s]
-              kmaj = int(os.environ.get("KMAJ") or 4)
-              kmin = int(os.environ.get("KMIN") or 19)
-              msg = f"anchor injeksi ksu_handle_sys_reboot tidak ditemukan di kernel/reboot.c (hilang: {', '.join(missing)})"
-              if kmaj == 4 and kmin < 17:
-                  sys.exit(f"GAGAL: {msg}")
-              print(f"::warning::{msg}", flush=True)
+              hook = "\t#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n\t#endif\n"
+              return s.replace(anchor_body, hook + "\t" + anchor_body, 1)
+
+          kmaj = int(os.environ.get("KMAJ") or 4)
+          kmin = int(os.environ.get("KMIN") or 19)
+          inject_once("fs/exec.c", "ksu_handle_execveat", patch_exec)
+          inject_once("fs/open.c", "ksu_handle_faccessat", patch_faccessat)
+          inject_once("fs/stat.c", "ksu_handle_stat", patch_stat)
+          inject_once(
+              "fs/stat.c",
+              "ksu_handle_newfstat_ret",
+              lambda s: patch_syscall_stat_ret(
+                  s, "newfstat", "ksu_handle_newfstat_ret",
+                  "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern void ksu_handle_newfstat_ret(unsigned int *, struct stat __user **);\n#endif\n\n",
+              ),
+          )
+          inject_once(
+              "fs/stat.c",
+              "ksu_handle_fstat64_ret",
+              lambda s: patch_syscall_stat_ret(
+                  s, "fstat64", "ksu_handle_fstat64_ret",
+                  "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern void ksu_handle_fstat64_ret(unsigned long *, struct stat64 __user **);\n#endif\n\n",
+              ),
+          )
+          inject_once("kernel/reboot.c", "ksu_handle_sys_reboot", patch_reboot, required=(kmaj == 4 and kmin < 17))
           EOF
             fi
             if grep -q "copy_to_kernel_nofault(" mm/maccess.c && ! grep -q "probe_kernel_write(" mm/maccess.c; then
@@ -854,15 +942,15 @@ jobs:
           if [ "$MODE" = "ksun" ]; then
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
             KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
-            if [ "${KMAJ:-4}" -eq 4 ] && [ "${KMIN:-19}" -lt 17 ]; then
+            if [ "${KMAJ:-4}" -lt 5 ] || { [ "${KMAJ:-4}" -eq 5 ] && [ "${KMIN:-4}" -lt 10 ]; }; then
               if grep -q "ksu_handle_execveat" fs/exec.c && grep -q "ksu_handle_sys_reboot" kernel/reboot.c; then
-                echo "Kernel ${KMAJ}.${KMIN} (< 4.17) + full KSUN manual hooks detected -> KSU_MANUAL_HOOK"
+                echo "Kernel ${KMAJ}.${KMIN} (< 5.10) + KSUN manual hooks ready -> KSU_MANUAL_HOOK"
                 ./scripts/config --file out/.config \
                   --enable KSU \
                   --enable KSU_MANUAL_HOOK \
                   --disable KSU_KPROBES_HOOK \
                   --disable KSU_SYSCALL_TABLE_HOOK
-              else
+              elif [ "${KMAJ:-4}" -eq 4 ] && [ "${KMIN:-19}" -lt 17 ]; then
                 echo "Kernel ${KMAJ}.${KMIN} (< 4.17) -> KSU_KPROBES_HOOK"
                 ./scripts/config --file out/.config \
                   --enable KSU \
@@ -873,13 +961,20 @@ jobs:
                   --enable KSU_KPROBES_HOOK \
                   --disable KSU_MANUAL_HOOK \
                   --disable KSU_SYSCALL_TABLE_HOOK
+              else
+                echo "Kernel ${KMAJ}.${KMIN} fallback -> KSU_SYSCALL_TABLE_HOOK"
+                ./scripts/config --file out/.config \
+                  --enable KSU \
+                  --disable KSU_MANUAL_HOOK \
+                  --disable KSU_KPROBES_HOOK \
+                  --enable KSU_SYSCALL_TABLE_HOOK
               fi
             else
               ./scripts/config --file out/.config \
                 --enable KSU \
                 --disable KSU_MANUAL_HOOK \
-                --disable KSU_KPROBES_HOOK \
-                --enable KSU_SYSCALL_TABLE_HOOK
+                --enable KSU_KPROBES_HOOK \
+                --disable KSU_SYSCALL_TABLE_HOOK
             fi
           elif [ "$MODE" = "bakasu" ]; then
             KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
