@@ -499,10 +499,11 @@ jobs:
               if not m:
                   return None
               s = s[:m.start()] + decl + s[m.start():]
-              m2 = re.search(r"if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\)", s[m.start():])
+              body_start = m.start() + len(decl) + len(m.group(1))
+              m2 = re.search(r"(return\s+__do_execve_file\s*\(|if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\))", s[body_start:body_start+800])
               if not m2:
                   return None
-              pos = m.start() + m2.start()
+              pos = body_start + m2.start()
               hook = "#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n\t"
               return s[:pos] + hook + s[pos:]
 
@@ -673,17 +674,13 @@ jobs:
               if not m:
                   return None
               s = s[:m.start()] + decl + s[m.start():]
-              anchor = "if (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);"
-              if anchor not in s:
-                  m2 = re.search(r"if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\)", s[m.start():])
-                  if not m2:
-                      return None
-                  pos = m.start() + m2.start()
-                  hook = "#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n\t"
-                  return s[:pos] + hook + s[pos:]
-              idx = s.find(anchor, m.start())
+              body_start = m.start() + len(decl) + len(m.group(1))
+              m2 = re.search(r"(return\s+__do_execve_file\s*\(|if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\))", s[body_start:body_start+800])
+              if not m2:
+                  return None
+              pos = body_start + m2.start()
               hook = "#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n\t"
-              return s[:idx] + hook + s[idx:]
+              return s[:pos] + hook + s[pos:]
 
           def patch_faccessat(s):
               decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n"
