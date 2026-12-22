@@ -187,6 +187,8 @@ DEVICE_ALIASES = {
     "bhima": ("vayu", "sm8150"),
     "begonia": ("mt6785",),
     "rosemary": ("secret", "maltose", "mt6785"),
+    "dandelion": ("blossom", "dandelion_c3l2", "angelica", "angelican", "angelicain", "cattail", "mt6765"),
+    "blossom": ("dandelion", "dandelion_c3l2", "angelica", "angelican", "angelicain", "cattail", "mt6765"),
     "a51": ("exynos9611", "a515f"),
     "f41": ("a51", "exynos9611", "f415f"),
     "m21": ("a51", "exynos9611", "m215f"),
