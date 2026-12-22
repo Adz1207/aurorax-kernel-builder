@@ -765,7 +765,6 @@ jobs:
             --enable KALLSYMS \
             --enable KALLSYMS_ALL \
             --enable OVERLAY_FS \
-            --enable AUDIT \
             --enable SECURITY \
             --enable SECURITY_NETWORK \
             --enable SECURITY_SELINUX \
@@ -775,6 +774,14 @@ jobs:
             --disable DEBUG_INFO_DWARF5 \
             --disable DEBUG_INFO_BTF \
             --enable DEBUG_INFO_NONE
+          # Only enable CONFIG_AUDIT when security/selinux/Kconfig requires it (e.g. Linux 4.14 Grass Kernel)
+          if [ -f security/selinux/Kconfig ] && awk '/^config SECURITY_SELINUX$/{f=1} f && /depends on/{print; exit}' security/selinux/Kconfig | grep -qw AUDIT; then
+            ./scripts/config --file out/.config --enable AUDIT
+          fi
+          # Avoid undefined collect_paths/drop_collected_paths when audit_tree.c is backported without fs/namespace.c support
+          if [ -f kernel/audit_tree.c ] && grep -q 'collect_paths(' kernel/audit_tree.c && ! grep -q 'collect_paths(' fs/namespace.c 2>/dev/null; then
+            ./scripts/config --file out/.config --disable AUDIT_TREE --disable AUDITSYSCALL
+          fi
           # Auto-disable Samsung Knox/RKP/DEFEX/KDP/FIVE/UH protections so FolkPatch/APatch/KSU boot & run cleanly on One UI
           for scfg in UH RKP KDP KDP_CRED KDP_NS RUSTUH_RKP RUSTUH_KDP SECURITY_DEFEX DEFEX_KERNEL_ONLY FIVE PROCA TIMA TIMA_LKMAUTH TIMA_RKP; do
             if grep -qx "CONFIG_${scfg}=y" out/.config; then
