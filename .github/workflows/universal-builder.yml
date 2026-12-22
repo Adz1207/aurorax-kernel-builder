@@ -550,6 +550,20 @@ jobs:
               hook = f"\n#ifdef CONFIG_KSU_MANUAL_HOOK\n\t{fn_name}(&fd, &statbuf);\n#endif"
               return s[:pos] + hook + s[pos:]
 
+          def patch_sys_read(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern void ksu_handle_sys_read(unsigned int fd);\n#endif\n\n"
+              m = re.search(r"(SYSCALL_DEFINE3\s*\(\s*read\s*,[^)]*\)\s*\{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl + s[m.start():]
+              body_start = m.start() + len(decl) + len(m.group(1))
+              m2 = re.search(r"(return\s+ksys_read\s*\(|if\s*\(\s*f\.file\s*\))", s[body_start:body_start+500])
+              if not m2:
+                  return None
+              pos = body_start + m2.start()
+              hook = "#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_sys_read(fd);\n#endif\n\t"
+              return s[:pos] + hook + s[pos:]
+
           def patch_reboot(s):
               decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
               anchor_fn = "SYSCALL_DEFINE4(reboot,"
@@ -581,6 +595,7 @@ jobs:
                   "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern void ksu_handle_fstat64_ret(unsigned long *, struct stat64 __user **);\n#endif\n\n",
               ),
           )
+          inject_once("fs/read_write.c", "ksu_handle_sys_read", patch_sys_read)
           inject_once("kernel/reboot.c", "ksu_handle_sys_reboot", patch_reboot, required=(kmaj == 4 and kmin < 17))
           EOF
             fi
@@ -723,6 +738,20 @@ jobs:
                   return None
               pos = body_start + m_ret.start()
               hook = f"\n#ifdef CONFIG_KSU_MANUAL_HOOK\n\t{fn_name}(&fd, &statbuf);\n#endif"
+              return s[:pos] + hook + s[pos:]
+
+          def patch_sys_read(s):
+              decl = "#ifdef CONFIG_KSU_MANUAL_HOOK\nextern void ksu_handle_sys_read(unsigned int fd);\n#endif\n\n"
+              m = re.search(r"(SYSCALL_DEFINE3\s*\(\s*read\s*,[^)]*\)\s*\{)", s)
+              if not m:
+                  return None
+              s = s[:m.start()] + decl + s[m.start():]
+              body_start = m.start() + len(decl) + len(m.group(1))
+              m2 = re.search(r"(return\s+ksys_read\s*\(|if\s*\(\s*f\.file\s*\))", s[body_start:body_start+500])
+              if not m2:
+                  return None
+              pos = body_start + m2.start()
+              hook = "#ifdef CONFIG_KSU_MANUAL_HOOK\n\tksu_handle_sys_read(fd);\n#endif\n\t"
               return s[:pos] + hook + s[pos:]
 
           def patch_reboot(s):
