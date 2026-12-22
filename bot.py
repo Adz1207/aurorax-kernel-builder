@@ -614,7 +614,14 @@ def trigger_gh_build(
     bkey = classify_device_brand(codename, label, repo)
     arch_chat, arch_topic = get_archive_target(bkey)
     cat_sha, cat_prof = get_device_meta(codename, rom_family=rom_family)
-    ref_target = (commit_sha or cat_sha or branch).strip()
+    cat_row = (get_device_for_rom(codename, rom_family) if rom_family else None) or get_device(codename)
+    cat_repo = (cat_row[3] if cat_row and len(cat_row) > 6 else (cat_row[2] if cat_row else "")) or ""
+    cat_br = (cat_row[4] if cat_row and len(cat_row) > 6 else (cat_row[3] if cat_row else "")) or ""
+    same_cat_src = (
+        cat_repo.strip().lower() == (repo or "").strip().lower()
+        and cat_br.strip() == (branch or "").strip()
+    )
+    ref_target = (commit_sha or (cat_sha if same_cat_src else "") or branch).strip()
     raw_prof = nonempty_profile(device_profile) or nonempty_profile(cat_prof) or "{}"
     try:
         prof_obj = json.loads(raw_prof)
