@@ -218,6 +218,11 @@ jobs:
           set -o pipefail
           exec > >(tee -a build.log) 2>&1
           rm -f localversion*
+          # On Linux 4.9/4.14 trees with hardcoded -no-integrated-as, let Clang 14 use its own integrated assembler (avoids Clang 14 -> GNU as 2.38 mismatch)
+          if grep -q -- '-no-integrated-as' Makefile; then
+            sed -i 's/-no-integrated-as//g' Makefile
+            echo "Removed hardcoded -no-integrated-as from Makefile for Clang 14 integrated assembler"
+          fi
           sed -i 's/depends on DEBUG_KERNEL && KALLSYMS/depends on KALLSYMS/' init/Kconfig
           # For FolkPatch/APatch on 4.14/4.19: force KALLSYMS_BASE_RELATIVE=n so APatch 0.11/0.12 kptools always parses kallsyms_addresses cleanly
           if [ "$MODE" = "folkpatch" ] && grep -q 'config KALLSYMS_BASE_RELATIVE' init/Kconfig; then
