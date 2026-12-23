@@ -855,6 +855,35 @@ jobs:
           elif [ "$MODE" = "finasu" ]; then
             curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
           fi
+          # Compat shim for Linux < 4.11 (e.g. 4.9): rewrite missing #include <linux/sched/*.h> in drivers/kernelsu to <linux/sched.h>
+          if [ -d drivers/kernelsu ]; then
+            python3 - << 'EOF'
+          import os, re
+          pat = re.compile(r'#include\s*<linux/sched/([^>]+)>')
+          patched = 0
+          for root, _, files in os.walk("drivers/kernelsu", followlinks=True):
+              for fn in files:
+                  if not fn.endswith((".c", ".h")):
+                      continue
+                  p = os.path.join(root, fn)
+                  s = open(p, "r", encoding="utf-8", errors="ignore").read()
+                  def repl(m):
+                      hdr = m.group(1)
+                      if os.path.isfile(os.path.join("include/linux/sched", hdr)):
+                          return m.group(0)
+                      if hdr == "mm.h":
+                          return "#include <linux/sched.h>\n#include <linux/mm.h>"
+                      if hdr == "cred.h":
+                          return "#include <linux/sched.h>\n#include <linux/cred.h>"
+                      return "#include <linux/sched.h>"
+                  ns = pat.sub(repl, s)
+                  if ns != s:
+                      open(p, "w", encoding="utf-8").write(ns)
+                      patched += 1
+          if patched:
+              print(f"Patched missing <linux/sched/*.h> includes in {patched} drivers/kernelsu files for Linux <4.11")
+          EOF
+          fi
 
       - name: Configure Kernel
         run: |
