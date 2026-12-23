@@ -229,10 +229,10 @@ jobs:
             sed -i -E 's|^LD[[:space:]]*\+=[[:space:]]*-EL[[:space:]]*$|LD += -EL\nLDFLAGS += -maarch64elf\nKBUILD_LDFLAGS += -maarch64elf|' arch/arm64/Makefile
             echo "Patched arch/arm64/Makefile with -maarch64elf for ld.lld"
           fi
-          # Fix Linux 4.9/4.14 arch/arm64/Makefile passing both -pie and -shared to ld.lld
+          # Fix Linux 4.9/4.14 arch/arm64/Makefile passing both -pie and -shared to ld.lld (and add -z notext for R_AARCH64_ABS64)
           if [ -f arch/arm64/Makefile ] && grep -q -- '-pie -shared' arch/arm64/Makefile; then
-            sed -i 's/-pie -shared/-shared/g' arch/arm64/Makefile
-            echo "Patched arch/arm64/Makefile (-pie -shared -> -shared) for ld.lld"
+            sed -i 's/-pie -shared/-shared -z notext/g' arch/arm64/Makefile
+            echo "Patched arch/arm64/Makefile (-pie -shared -> -shared -z notext) for ld.lld"
           fi
           sed -i 's/depends on DEBUG_KERNEL && KALLSYMS/depends on KALLSYMS/' init/Kconfig
           # For FolkPatch/APatch on 4.14/4.19: force KALLSYMS_BASE_RELATIVE=n so APatch 0.11/0.12 kptools always parses kallsyms_addresses cleanly
