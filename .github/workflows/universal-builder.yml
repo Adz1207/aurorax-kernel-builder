@@ -224,6 +224,11 @@ jobs:
             sed -i -E 's|CLANG_PREFIX32[[:space:]]*:=[[:space:]]*--prefix=\$\(GCC_TOOLCHAIN32_DIR\)[[:space:]]*$|CLANG_PREFIX32 := --prefix=$(GCC_TOOLCHAIN32_DIR)$(notdir $(CROSS_COMPILE_ARM32))|' arch/arm64/Makefile
             echo "Patched arch/arm64/Makefile CLANG_PREFIX32 to include CROSS_COMPILE_ARM32 prefix"
           fi
+          # Fix Linux 4.9/4.14 arch/arm64/Makefile missing -maarch64elf in LDFLAGS (required by ld.lld for empty built-in.o archives)
+          if [ -f arch/arm64/Makefile ] && ! grep -q 'aarch64elf' arch/arm64/Makefile && grep -qE '^LD[[:space:]]*\+=[[:space:]]*-EL[[:space:]]*$' arch/arm64/Makefile; then
+            sed -i -E 's|^LD[[:space:]]*\+=[[:space:]]*-EL[[:space:]]*$|LD += -EL\nLDFLAGS += -maarch64elf\nKBUILD_LDFLAGS += -maarch64elf|' arch/arm64/Makefile
+            echo "Patched arch/arm64/Makefile with -maarch64elf for ld.lld"
+          fi
           sed -i 's/depends on DEBUG_KERNEL && KALLSYMS/depends on KALLSYMS/' init/Kconfig
           # For FolkPatch/APatch on 4.14/4.19: force KALLSYMS_BASE_RELATIVE=n so APatch 0.11/0.12 kptools always parses kallsyms_addresses cleanly
           if [ "$MODE" = "folkpatch" ] && grep -q 'config KALLSYMS_BASE_RELATIVE' init/Kconfig; then
