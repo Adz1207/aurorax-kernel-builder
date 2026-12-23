@@ -218,15 +218,8 @@ jobs:
           set -o pipefail
           exec > >(tee -a build.log) 2>&1
           rm -f localversion*
-          # On Linux 4.9/4.14 trees with hardcoded -no-integrated-as, let Clang 14 use its own integrated assembler (avoids Clang 14 -> GNU as 2.38 mismatch)
-          for mf in Makefile arch/arm64/Makefile arch/arm64/kernel/vdso/Makefile arch/arm64/kernel/vdso32/Makefile; do
-            if [ -f "$mf" ] && grep -q -- '-no-integrated-as' "$mf"; then
-              sed -i 's/-no-integrated-as//g' "$mf"
-              echo "Removed hardcoded -no-integrated-as from $mf for Clang 14 integrated assembler"
-            fi
-          done
           # Fix Linux 4.9/4.14 arch/arm64/Makefile CLANG_PREFIX32 missing $(notdir $(CROSS_COMPILE_ARM32))
-          # When CROSS_COMPILE_ARM32 lives in /usr/bin, --prefix=/usr/bin/ makes Clang pick host x86_64 /usr/bin/ld.bfd for vdso32
+          # When CROSS_COMPILE_ARM32 lives in /usr/bin, --prefix=/usr/bin/ makes Clang pick host x86_64 /usr/bin/{as,ld.bfd} for vdso32
           if [ -f arch/arm64/Makefile ] && grep -qE 'CLANG_PREFIX32[[:space:]]*:=[[:space:]]*--prefix=\$\(GCC_TOOLCHAIN32_DIR\)[[:space:]]*$' arch/arm64/Makefile; then
             sed -i -E 's|CLANG_PREFIX32[[:space:]]*:=[[:space:]]*--prefix=\$\(GCC_TOOLCHAIN32_DIR\)[[:space:]]*$|CLANG_PREFIX32 := --prefix=$(GCC_TOOLCHAIN32_DIR)$(notdir $(CROSS_COMPILE_ARM32))|' arch/arm64/Makefile
             echo "Patched arch/arm64/Makefile CLANG_PREFIX32 to include CROSS_COMPILE_ARM32 prefix"
