@@ -866,6 +866,8 @@ jobs:
           import os, re
           pat_sched = re.compile(r'#include\s*<linux/sched/([^>]+)>')
           has_compiler_types = os.path.isfile("include/linux/compiler_types.h")
+          has_kvmalloc = os.path.isfile("include/linux/mm.h") and "kvmalloc(" in open("include/linux/mm.h", "r", encoding="utf-8", errors="ignore").read()
+          has_kcompat = os.path.isfile("drivers/kernelsu/compat/kernel_compat.h")
           patched = 0
           for root, _, files in os.walk("drivers/kernelsu", followlinks=True):
               for fn in files:
@@ -885,11 +887,13 @@ jobs:
                   ns = pat_sched.sub(repl_sched, s)
                   if not has_compiler_types:
                       ns = re.sub(r'#include\s*<linux/compiler_types\.h>', '#include <linux/compiler.h>', ns)
+                  if fn.endswith(".c") and not has_kvmalloc and has_kcompat and re.search(r'\b(?:kvmalloc|kvfree)\s*\(', ns) and 'compat/kernel_compat.h' not in ns:
+                      ns = re.sub(r'(#include\s*<linux/slab\.h>)', r'\1\n#include <linux/vmalloc.h>\n#include "compat/kernel_compat.h"', ns, count=1)
                   if ns != s:
                       open(p, "w", encoding="utf-8").write(ns)
                       patched += 1
           if patched:
-              print(f"Patched missing Linux <4.14 headers in {patched} drivers/kernelsu files")
+              print(f"Patched missing Linux <4.14 headers/compat in {patched} drivers/kernelsu files")
           EOF
           fi
 
