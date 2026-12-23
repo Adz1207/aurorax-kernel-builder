@@ -225,6 +225,12 @@ jobs:
               echo "Removed hardcoded -no-integrated-as from $mf for Clang 14 integrated assembler"
             fi
           done
+          # Fix Linux 4.9/4.14 arch/arm64/Makefile CLANG_PREFIX32 missing $(notdir $(CROSS_COMPILE_ARM32))
+          # When CROSS_COMPILE_ARM32 lives in /usr/bin, --prefix=/usr/bin/ makes Clang pick host x86_64 /usr/bin/ld.bfd for vdso32
+          if [ -f arch/arm64/Makefile ] && grep -qE 'CLANG_PREFIX32[[:space:]]*:=[[:space:]]*--prefix=\$\(GCC_TOOLCHAIN32_DIR\)[[:space:]]*$' arch/arm64/Makefile; then
+            sed -i -E 's|CLANG_PREFIX32[[:space:]]*:=[[:space:]]*--prefix=\$\(GCC_TOOLCHAIN32_DIR\)[[:space:]]*$|CLANG_PREFIX32 := --prefix=$(GCC_TOOLCHAIN32_DIR)$(notdir $(CROSS_COMPILE_ARM32))|' arch/arm64/Makefile
+            echo "Patched arch/arm64/Makefile CLANG_PREFIX32 to include CROSS_COMPILE_ARM32 prefix"
+          fi
           sed -i 's/depends on DEBUG_KERNEL && KALLSYMS/depends on KALLSYMS/' init/Kconfig
           # For FolkPatch/APatch on 4.14/4.19: force KALLSYMS_BASE_RELATIVE=n so APatch 0.11/0.12 kptools always parses kallsyms_addresses cleanly
           if [ "$MODE" = "folkpatch" ] && grep -q 'config KALLSYMS_BASE_RELATIVE' init/Kconfig; then
@@ -1284,7 +1290,7 @@ jobs:
         id: faildiag
         if: failure()
         run: |
-          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|undefined reference to|unknown option|No hooks were defined|can't open file|aborted!|silentoldconfig.*Error|No rule to make target|GAGAL:" build.log 2>/dev/null | tail -n 4 | cut -c1-140 || true)
+          DIAG=$(grep -iE "fatal error:|error:|undefined symbol:|undefined reference to|unknown option|unrecognised|wrong format|cannot find|ld\.bfd:|ld\.lld:|No hooks were defined|can't open file|aborted!|silentoldconfig.*Error|No rule to make target|GAGAL:" build.log 2>/dev/null | tail -n 6 | cut -c1-140 || true)
           [ -z "$DIAG" ] && DIAG="Cek log lengkap di tautan GitHub Actions."
           {
             echo "diag<<EOF_DIAG"
