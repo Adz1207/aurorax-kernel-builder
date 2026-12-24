@@ -867,7 +867,7 @@ jobs:
           elif [ "$MODE" = "finasu" ]; then
             curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
           fi
-          # Compat shim for Linux < 4.14 (e.g. 4.9): rewrite missing <linux/sched/*.h> & <linux/compiler_types.h> in drivers/kernelsu
+          # Compat shim for Linux < 4.14 (e.g. 4.4/4.9): rewrite missing headers & 4.4/4.9 API differences in drivers/kernelsu
           if [ -d drivers/kernelsu ]; then
             python3 - << 'EOF'
           import os, re
@@ -875,6 +875,8 @@ jobs:
           has_compiler_types = os.path.isfile("include/linux/compiler_types.h")
           has_kvmalloc = os.path.isfile("include/linux/mm.h") and "kvmalloc(" in open("include/linux/mm.h", "r", encoding="utf-8", errors="ignore").read()
           has_kcompat = os.path.isfile("drivers/kernelsu/compat/kernel_compat.h")
+          dcache_txt = open("include/linux/dcache.h", "r", encoding="utf-8", errors="ignore").read() if os.path.isfile("include/linux/dcache.h") else ""
+          old_full_name_hash = bool(re.search(r'full_name_hash\s*\(\s*const\s+(?:unsigned\s+)?char\s*\*', dcache_txt))
           patched = 0
           for root, _, files in os.walk("drivers/kernelsu", followlinks=True):
               for fn in files:
@@ -896,6 +898,8 @@ jobs:
                       ns = re.sub(r'#include\s*<linux/compiler_types\.h>', '#include <linux/compiler.h>', ns)
                   if fn.endswith(".c") and not has_kvmalloc and has_kcompat and re.search(r'\b(?:kvmalloc|kvfree)\s*\(', ns) and 'compat/kernel_compat.h' not in ns:
                       ns = re.sub(r'(#include\s*<linux/slab\.h>)', r'\1\n#include <linux/vmalloc.h>\n#include "compat/kernel_compat.h"', ns, count=1)
+                  if old_full_name_hash and "full_name_hash(" in ns:
+                      ns = re.sub(r'\bfull_name_hash\s*\(\s*NULL\s*,\s*', 'full_name_hash(', ns)
                   if ns != s:
                       open(p, "w", encoding="utf-8").write(ns)
                       patched += 1
