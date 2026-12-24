@@ -212,6 +212,13 @@ jobs:
       - name: Preflight Kernel Source
         run: |
           [ -f Makefile ] || { echo "GAGAL: Makefile kernel tidak ditemukan (repo/branch salah?)" | tee -a build.log; exit 1; }
+          KMAJ=$(grep -m1 '^VERSION =' Makefile | awk '{print $3}')
+          KMIN=$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}')
+          if [ "${KMAJ:-4}" -lt 4 ] || { [ "${KMAJ:-4}" -eq 4 ] && [ "${KMIN:-19}" -lt 14 ]; }; then
+            NEW_MAKE_ARGS="${MAKE_ARGS/LLVM_IAS=1/LLVM_IAS=0}"
+            echo "MAKE_ARGS=$NEW_MAKE_ARGS" >> "$GITHUB_ENV"
+            echo "Legacy kernel ${KMAJ}.${KMIN} (< 4.14) -> switching LLVM_IAS=1 to LLVM_IAS=0 (GNU as)"
+          fi
 
       - name: Auto-Patch 4.19 & Integrate Mode
         run: |
