@@ -873,6 +873,12 @@ jobs:
           import os, re
           pat_sched = re.compile(r'#include\s*<linux/sched/([^>]+)>')
           has_compiler_types = os.path.isfile("include/linux/compiler_types.h")
+          has_nocfi = any(
+              os.path.isfile(hp) and "__nocfi" in open(hp, "r", encoding="utf-8", errors="ignore").read()
+              for hp in ("include/linux/compiler.h", "include/linux/compiler_types.h", "include/linux/compiler-clang.h")
+          )
+          kernel_h_txt = open("include/linux/kernel.h", "r", encoding="utf-8", errors="ignore").read() if os.path.isfile("include/linux/kernel.h") else ""
+          has_align_down = "ALIGN_DOWN(" in kernel_h_txt
           has_kvmalloc = os.path.isfile("include/linux/mm.h") and "kvmalloc(" in open("include/linux/mm.h", "r", encoding="utf-8", errors="ignore").read()
           has_kcompat = os.path.isfile("drivers/kernelsu/compat/kernel_compat.h")
           dcache_txt = open("include/linux/dcache.h", "r", encoding="utf-8", errors="ignore").read() if os.path.isfile("include/linux/dcache.h") else ""
@@ -896,6 +902,14 @@ jobs:
                   ns = pat_sched.sub(repl_sched, s)
                   if not has_compiler_types:
                       ns = re.sub(r'#include\s*<linux/compiler_types\.h>', '#include <linux/compiler.h>', ns)
+                  if not has_nocfi and re.search(r'\b__nocfi\b', ns) and '#define __nocfi' not in ns:
+                      ns = "#ifndef __nocfi\n#define __nocfi\n#endif\n" + ns
+                  if not has_align_down and re.search(r'\bALIGN_DOWN\s*\(', ns) and '#define ALIGN_DOWN' not in ns:
+                      ns = "#ifndef ALIGN_DOWN\n#define ALIGN_DOWN(x, a) __ALIGN_KERNEL((x) - ((a) - 1), (a))\n#endif\n" + ns
+                  if fn.endswith(".c") and re.search(r'\bvmap\s*\(', ns) and '<linux/vmalloc.h>' not in ns:
+                      ns = re.sub(r'(#include\s*<linux/mm\.h>)', r'\1\n#include <linux/vmalloc.h>', ns, count=1)
+                  if fn.endswith(".c") and re.search(r'\bcopy_from_user\s*\(', ns) and 'uaccess.h' not in ns:
+                      ns = re.sub(r'(#include\s*<linux/fs\.h>)', r'\1\n#include <linux/uaccess.h>', ns, count=1)
                   if fn.endswith(".c") and not has_kvmalloc and has_kcompat and re.search(r'\b(?:kvmalloc|kvfree)\s*\(', ns) and 'compat/kernel_compat.h' not in ns:
                       ns = re.sub(r'(#include\s*<linux/slab\.h>)', r'\1\n#include <linux/vmalloc.h>\n#include "compat/kernel_compat.h"', ns, count=1)
                   if old_full_name_hash and "full_name_hash(" in ns:
