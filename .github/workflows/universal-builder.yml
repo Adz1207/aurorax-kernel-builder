@@ -413,11 +413,17 @@ jobs:
             sed -i 's/filter \$(CONFIG_SCSI_UFS_EXYNOS_SMU) \$(CONFIG_SCSI_UFS_EXYNOS_FMP)/filter $(CONFIG_SCSI_UFS_EXYNOS) $(CONFIG_SCSI_UFS_EXYNOS_SMU) $(CONFIG_SCSI_UFS_EXYNOS_FMP)/' drivers/scsi/ufs/Makefile
             echo "Patched drivers/scsi/ufs/Makefile to always link ufs-exynos-fmp.o with CONFIG_SCSI_UFS_EXYNOS"
           fi
-          # Fix upstream 2-dot variadic macro typo in Exynos DPU headers (e.g. decon_destroy_debugfs(..))
+          # Fix upstream Exynos DPU decon.h stubs: 2-dot variadic typo (..) & non-expression decon_create_debugfs
           for dh in drivers/video/fbdev/exynos/dpu*/decon.h; do
-            if [ -f "$dh" ] && grep -q '(\.\.)' "$dh"; then
-              sed -i 's/(\.\.)/(...)/g' "$dh"
-              echo "Patched invalid (..) macro parameter list in $dh"
+            if [ -f "$dh" ]; then
+              if grep -q '(\.\.)' "$dh"; then
+                sed -i 's/(\.\.)/(...)/g' "$dh"
+                echo "Patched invalid (..) macro parameter list in $dh"
+              fi
+              if grep -qE '^#define[[:space:]]+decon_create_debugfs\(\.\.\.\)[[:space:]]+do[[:space:]]*\{[[:space:]]*\}[[:space:]]*while[[:space:]]*\(0\)' "$dh"; then
+                sed -i -E 's|^#define[[:space:]]+decon_create_debugfs\(\.\.\.\)[[:space:]]+do[[:space:]]*\{[[:space:]]*\}[[:space:]]*while[[:space:]]*\(0\)|#define decon_create_debugfs(...) (0)|' "$dh"
+                echo "Patched decon_create_debugfs(...) stub to return (0) in $dh"
+              fi
             fi
           done
           # Fix legacy 1-arg wakeup_source_register(name) calls when pm_wakeup.h uses 2-arg (struct device *dev, const char *name)
