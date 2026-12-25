@@ -413,6 +413,13 @@ jobs:
             sed -i 's/filter \$(CONFIG_SCSI_UFS_EXYNOS_SMU) \$(CONFIG_SCSI_UFS_EXYNOS_FMP)/filter $(CONFIG_SCSI_UFS_EXYNOS) $(CONFIG_SCSI_UFS_EXYNOS_SMU) $(CONFIG_SCSI_UFS_EXYNOS_FMP)/' drivers/scsi/ufs/Makefile
             echo "Patched drivers/scsi/ufs/Makefile to always link ufs-exynos-fmp.o with CONFIG_SCSI_UFS_EXYNOS"
           fi
+          # Fix Exynos DECON_EVENT_LOG Kconfig depending on DEBUG_INFO (we disable DEBUG_INFO, which otherwise drops DECON_EVENT_LOG & breaks dpu_*/helper.c)
+          for dk in drivers/video/fbdev/exynos/*/Kconfig; do
+            if [ -f "$dk" ] && grep -q 'depends on DEBUG_INFO && EXYNOS_DECON_' "$dk"; then
+              sed -i 's/depends on DEBUG_INFO && EXYNOS_DECON_/depends on EXYNOS_DECON_/g' "$dk"
+              echo "Removed DEBUG_INFO dependency from DECON_EVENT_LOG in $dk"
+            fi
+          done
           # Fix upstream Exynos DPU decon.h stubs: 2-dot variadic typo (..) & non-expression decon_create_debugfs
           for dh in drivers/video/fbdev/exynos/dpu*/decon.h; do
             if [ -f "$dh" ]; then
