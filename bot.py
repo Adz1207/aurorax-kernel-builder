@@ -1478,6 +1478,7 @@ def register_bot_commands():
             BotCommand("myorders", "📦 Riwayat & Ambil Ulang File"),
             BotCommand("toko", "🛒 Toko Digital (Game, Pulsa, PLN, E-Wallet)"),
             BotCommand("voucher", "🎟️ Beli Voucher Masa Aktif Aurora Module"),
+            BotCommand("klaim", "🔑 Klaim Akses AuroraX Installer (Member)"),
             BotCommand("finasu", "🔥 FinaSU Built-in (GKI 5.10–6.12)"),
             BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
             BotCommand("extract", "📦 Extract Partisi ROM"),

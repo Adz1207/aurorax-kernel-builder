@@ -1,8 +1,14 @@
 import html
+import re
+import threading
+import time
 import requests
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from aurorax.config import LICENSE_API_BASE_URL, LICENSE_API_SECRET
+
+DEFAULT_MEMBER_CLAIM_DAYS = 30
+MEMBER_SYNC_INTERVAL_SEC = 6 * 60 * 60  # 6 hours
 
 
 def _esc(val) -> str:
@@ -17,6 +23,48 @@ def _resolve_api_url(get_setting_fn) -> str:
 def _resolve_api_secret(get_setting_fn) -> str:
     saved = (get_setting_fn("license_api_secret", "") or "").strip()
     return saved or LICENSE_API_SECRET
+
+
+def _resolve_member_group(get_setting_fn) -> str:
+    return (get_setting_fn("aurora_member_group", "") or "").strip()
+
+
+def _resolve_member_days(get_setting_fn) -> int:
+    raw = (get_setting_fn("aurora_member_days", str(DEFAULT_MEMBER_CLAIM_DAYS)) or "").strip()
+    try:
+        days = int(raw)
+        return max(1, min(365, days))
+    except Exception:
+        return DEFAULT_MEMBER_CLAIM_DAYS
+
+
+def _parse_chat_ref(raw: str):
+    cleaned = (raw or "").strip()
+    if re.match(r"^-?\d+$", cleaned):
+        return int(cleaned)
+    return cleaned
+
+
+def _check_is_active_group_member(bot, group_ref_raw: str, user_id: int) -> tuple[bool, str]:
+    """Cek apakah user_id adalah member aktif di grup/channel privat member Aurora.
+    Return: (is_member, status_or_error)
+    """
+    if not group_ref_raw:
+        return False, "GROUP_NOT_CONFIGURED"
+    try:
+        member = bot.get_chat_member(_parse_chat_ref(group_ref_raw), int(user_id))
+        status = getattr(member, "status", "")
+        if status in ("member", "administrator", "creator"):
+            return True, status
+        if status == "restricted":
+            is_still_member = bool(getattr(member, "is_member", False))
+            return is_still_member, status
+        return False, status or "left"
+    except Exception as e:
+        msg = str(e).lower()
+        if "user not found" in msg or "participant" in msg or "not a member" in msg:
+            return False, "left"
+        return False, f"CHECK_ERROR: {e}"
 
 
 def _api_call(method: str, path: str, get_setting_fn, payload=None, params=None) -> tuple[bool, dict]:
@@ -51,6 +99,46 @@ def _api_call(method: str, path: str, get_setting_fn, payload=None, params=None)
         return False, {"error": f"Gagal terhubung ke server lisensi: {e}"}
 
 
+def _sync_revoked_members(bot, get_setting_fn) -> tuple[bool, dict]:
+    """Cek semua lisensi tier=member aktif; otomatis revoke jika sudah keluar/di-kick dari grup member."""
+    group_ref = _resolve_member_group(get_setting_fn)
+    if not group_ref:
+        return False, {"error": "Grup member belum diatur. Gunakan /setmembergroup terlebih dahulu."}
+    ok, data = _api_call("GET", "/v1/admin/licenses/members", get_setting_fn)
+    if not ok:
+        return False, data
+
+    members = data.get("members") or []
+    checked = 0
+    revoked_keys = []
+    skipped_errors = 0
+
+    for item in members:
+        tg_uid_raw = str(item.get("telegramUserId") or "").strip()
+        key_code = str(item.get("keyCode") or "").strip()
+        if not tg_uid_raw.isdigit() or not key_code:
+            continue
+        checked += 1
+        is_member, status = _check_is_active_group_member(bot, group_ref, int(tg_uid_raw))
+        if is_member:
+            continue
+        if status.startswith("CHECK_ERROR:"):
+            # Jangan cabut jika API Telegram error sementara (mis. bot tidak punya izin di grup / rate limit)
+            skipped_errors += 1
+            continue
+        # Status pasti 'left' / 'kicked' / 'restricted(not member)' -> auto-revoke!
+        rok, _ = _api_call("POST", "/v1/admin/licenses/revoke", get_setting_fn, payload={"licenseKey": key_code})
+        if rok:
+            revoked_keys.append((key_code, item.get("note") or tg_uid_raw, status))
+        time.sleep(0.15)
+
+    return True, {
+        "checked": checked,
+        "revoked": revoked_keys,
+        "skippedErrors": skipped_errors,
+    }
+
+
 def _build_panel_keyboard() -> InlineKeyboardMarkup:
     kb = InlineKeyboardMarkup(row_width=2)
     kb.add(
@@ -65,6 +153,7 @@ def _build_panel_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton("🚫 Revoked", callback_data="lic:list:revoked"),
         InlineKeyboardButton("📊 Statistik", callback_data="lic:stats"),
     )
+    kb.add(InlineKeyboardButton("🔄 Sync Member Grup Sekarang", callback_data="lic:syncmembers"))
     return kb
 
 
@@ -85,20 +174,28 @@ def _build_license_action_keyboard(key_code: str, status: str) -> InlineKeyboard
 def _format_panel_text(get_setting_fn) -> str:
     configured = bool(_resolve_api_secret(get_setting_fn))
     status_line = "✅ Terkonfigurasi" if configured else "⚠️ Secret belum diset (gunakan /setlicsecret &lt;secret&gt;)"
+    grp = _resolve_member_group(get_setting_fn)
+    grp_line = f"<code>{_esc(grp)}</code> ({_resolve_member_days(get_setting_fn)} hari/klaim)" if grp else "<i>Belum diset (/setmembergroup)</i>"
     return "\n".join([
-        "<b>🔑 Panel Lisensi AuroraX Installer (Non-Member)</b>",
+        "<b>🔑 Panel Lisensi AuroraX Installer</b>",
         f"Server: <code>{_esc(_resolve_api_url(get_setting_fn))}</code>",
         f"Status API: {status_line}",
+        f"Grup Member: {grp_line}",
         "",
-        "<b>Perintah Cepat:</b>",
-        "• <code>/licgen &lt;hari&gt; [catatan]</code> — Buat 1 kode",
+        "<b>Perintah Admin:</b>",
+        "• <code>/setmembergroup [chat_id]</code> — Set grup privat member (bisa langsung di dalam grup)",
+        "• <code>/setmemberdays &lt;hari&gt;</code> — Durasi per klaim member (default 30)",
+        "• <code>/licsyncmembers</code> — Cabut otomatis member yg keluar/di-kick",
+        "• <code>/licgen &lt;hari&gt; [catatan]</code> — Buat 1 kode non-member",
         "• <code>/licbulk &lt;jml&gt; &lt;hari&gt; [catatan]</code> — Buat 1–20 kode",
         "• <code>/licextend &lt;kode&gt; &lt;hari&gt;</code> — Perpanjang",
         "• <code>/licinfo &lt;kode&gt;</code> — Cek detail &amp; device aktif",
         "• <code>/licreset &lt;kode&gt;</code> — Lepas HP terikat",
         "• <code>/licrevoke &lt;kode&gt;</code> / <code>/licunrevoke &lt;kode&gt;</code>",
-        "• <code>/liclist [active|expired|revoked|all]</code>",
-        "• <code>/licstats</code> — Statistik ringkas",
+        "• <code>/liclist [active|expired|revoked|all]</code> · <code>/licstats</code>",
+        "",
+        "<b>Perintah Member:</b>",
+        "• <code>/klaim</code> — Klaim/perpanjang kode akses gratis khusus member grup privat Aurora",
     ])
 
 
@@ -106,9 +203,11 @@ def _format_info_text(lic: dict) -> str:
     dev = _esc(lic.get("activeDeviceName")) if lic.get("activeDeviceName") else "<i>Belum terikat</i>"
     last_seen = _esc(lic.get("lastSeenAtWib")) if lic.get("lastSeenAtWib") else "-"
     note = _esc(lic.get("note")) if lic.get("note") else "-"
+    tier_lbl = "Member Aurora" if lic.get("tier") == "member" else "Langganan Non-Member"
     return "\n".join([
         "<b>🔎 Detail Lisensi AuroraX</b>",
         f"Kode: <code>{_esc(lic.get('keyCode'))}</code>",
+        f"Tipe: <b>{tier_lbl}</b>",
         f"Status: <b>{_esc(lic.get('status'))}</b>",
         f"Berlaku s/d: <b>{_esc(lic.get('expiresAtWib'))}</b> ({lic.get('remainingDays', 0)} hari lagi)",
         f"Device aktif: {dev}",
@@ -127,8 +226,9 @@ def _format_list_text(data: dict) -> str:
     for idx, item in enumerate(items, 1):
         st = item.get("status", "ACTIVE")
         tag = st if st != "ACTIVE" else f"{item.get('remainingDays', 0)}h"
+        tier_icon = "⭐" if item.get("tier") == "member" else "💳"
         note = f" · {_esc(item['note'])}" if item.get("note") else ""
-        lines.append(f"{idx}. <code>{_esc(item.get('keyCode'))}</code> [{tag}]{note}")
+        lines.append(f"{idx}. {tier_icon} <code>{_esc(item.get('keyCode'))}</code> [{tag}]{note}")
     return "\n".join(lines)
 
 
@@ -143,8 +243,199 @@ def _format_stats_text(data: dict) -> str:
     ])
 
 
+def _start_member_sync_thread(bot, admin_id: int, get_setting_fn):
+    def _loop():
+        # Tunggu 2 menit setelah startup agar bot stabil terlebih dahulu
+        time.sleep(120)
+        while True:
+            try:
+                if _resolve_member_group(get_setting_fn) and _resolve_api_secret(get_setting_fn):
+                    ok, res = _sync_revoked_members(bot, get_setting_fn)
+                    if ok and res.get("revoked"):
+                        revoked = res["revoked"]
+                        lines = [f"🔄 <b>Auto-Sync Member AuroraX</b>: {len(revoked)} akses member dicabut otomatis (keluar/di-kick dari grup):"]
+                        for kc, note, st in revoked[:15]:
+                            lines.append(f"• <code>{_esc(kc)}</code> ({_esc(note)} — {_esc(st)})")
+                        try:
+                            bot.send_message(admin_id, "\n".join(lines), parse_mode="HTML")
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            time.sleep(MEMBER_SYNC_INTERVAL_SEC)
+
+    t = threading.Thread(target=_loop, name="aurorax-member-sync", daemon=True)
+    t.start()
+
+
 def register_license_handlers(bot, admin_id: int, get_setting_fn, set_setting_fn):
-    """Daftarkan seluruh command & inline panel admin lisensi AuroraX Installer ke instance bot."""
+    """Daftarkan seluruh command member (/klaim) & panel admin lisensi AuroraX Installer ke instance bot."""
+
+    _start_member_sync_thread(bot, admin_id, get_setting_fn)
+
+    # -----------------------------------------------------------------------
+    # Member Command: /klaim — verifikasi keanggotaan grup privat member Aurora
+    # -----------------------------------------------------------------------
+    @bot.message_handler(commands=["klaim", "klaimakses"])
+    def cmd_member_claim(msg):
+        if msg.chat.type != "private":
+            bot.reply_to(
+                msg,
+                "🔒 Demi keamanan kode akses pribadi Anda, silakan kirim perintah <code>/klaim</code> langsung lewat <b>chat pribadi (PM)</b> ke bot ini.",
+                parse_mode="HTML",
+            )
+            return
+
+        group_ref = _resolve_member_group(get_setting_fn)
+        if not group_ref:
+            bot.reply_to(msg, "⚠️ Fitur klaim member sedang dalam pengaturan admin. Silakan coba lagi nanti.")
+            return
+
+        uid = msg.from_user.id
+        uname = (msg.from_user.username or "").strip()
+        is_member, status = _check_is_active_group_member(bot, group_ref, uid)
+
+        if not is_member:
+            if status.startswith("CHECK_ERROR:"):
+                bot.reply_to(
+                    msg,
+                    "⚠️ Gagal memverifikasi keanggotaan grup member saat ini. Pastikan bot adalah admin di grup member Aurora lalu coba lagi.",
+                )
+            else:
+                bot.reply_to(
+                    msg,
+                    "⛔ <b>Akses Khusus Member Aktif Aurora</b>\n\n"
+                    "Akun Telegram Anda belum terdaftar di grup privat Member Aurora.\n"
+                    "• Jika Anda member Aurora, pastikan sudah bergabung di grup privat member lalu ketik <code>/klaim</code> lagi.\n"
+                    "• Jika bukan member Aurora, hubungi admin untuk mendapatkan lisensi berlangganan non-member.",
+                    parse_mode="HTML",
+                )
+            return
+
+        days = _resolve_member_days(get_setting_fn)
+        ok, data = _api_call(
+            "POST",
+            "/v1/admin/licenses/member-claim",
+            get_setting_fn,
+            payload={
+                "telegramUserId": str(uid),
+                "telegramUsername": uname,
+                "durationDays": days,
+            },
+        )
+        if not ok:
+            bot.reply_to(msg, f"❌ Gagal memproses klaim akses: <code>{_esc(data.get('error'))}</code>", parse_mode="HTML")
+            return
+
+        lic = data.get("license") or {}
+        action = data.get("action", "existing")
+        header = {
+            "created": "✅ <b>Kode Akses Member Aurora Berhasil Dibuat</b>",
+            "renewed": "🔄 <b>Kode Akses Member Aurora Diperpanjang</b>",
+        }.get(action, "🔑 <b>Kode Akses Member Aurora Anda</b>")
+
+        bot.reply_to(
+            msg,
+            "\n".join([
+                header,
+                "",
+                f"Kode: <code>{_esc(lic.get('keyCode'))}</code>",
+                f"Berlaku s/d: <b>{_esc(lic.get('expiresAtWib'))}</b> ({lic.get('remainingDays', 0)} hari lagi)",
+                "",
+                "<b>Cara pakai di AuroraX Installer:</b>",
+                "1. Tap kode di atas untuk menyalin.",
+                "2. Buka <b>AuroraX Installer</b> → tempel di kolom <i>Kode akses / lisensi</i> → ketuk <b>Aktifkan Akses</b>.",
+                "",
+                "<i>⚠️ 1 kode hanya untuk 1 HP aktif (bebas pindah HP) dan terikat dengan status keanggotaan grup member Anda.</i>",
+            ]),
+            parse_mode="HTML",
+        )
+
+    # -----------------------------------------------------------------------
+    # Admin Setup & Management Commands
+    # -----------------------------------------------------------------------
+    @bot.message_handler(commands=["setmembergroup"])
+    def cmd_set_member_group(msg):
+        if msg.from_user.id != admin_id:
+            return
+        parts = (msg.text or "").strip().split(maxsplit=1)
+        if len(parts) >= 2 and parts[1].strip():
+            target = parts[1].strip()
+        elif msg.chat.type in ("group", "supergroup", "channel"):
+            target = str(msg.chat.id)
+        else:
+            bot.reply_to(
+                msg,
+                "Format:\n"
+                "• Ketik <code>/setmembergroup</code> langsung <b>di dalam grup privat member Aurora</b> (otomatis ambil Chat ID), ATAU\n"
+                "• Ketik <code>/setmembergroup -100xxxxxxxxxx</code> dari chat pribadi.\n\n"
+                "<i>Pastikan bot sudah menjadi Admin di grup tersebut agar bisa mengecek keanggotaan member.</i>",
+                parse_mode="HTML",
+            )
+            return
+
+        set_setting_fn("aurora_member_group", target)
+        # Uji apakah bot bisa mengecek admin sendiri di grup tersebut
+        ok_test, status_test = _check_is_active_group_member(bot, target, admin_id)
+        test_note = (
+            f"✅ Uji cek grup berhasil (status Anda: <b>{_esc(status_test)}</b>)."
+            if ok_test
+            else f"⚠️ Grup tersimpan, namun uji cek gagal (<code>{_esc(status_test)}</code>). Pastikan bot sudah menjadi Admin di grup tersebut."
+        )
+        bot.reply_to(
+            msg,
+            f"Grup Member Aurora diset ke: <code>{_esc(target)}</code>\n{test_note}",
+            parse_mode="HTML",
+        )
+
+    @bot.message_handler(commands=["setmemberdays"])
+    def cmd_set_member_days(msg):
+        if msg.from_user.id != admin_id:
+            return
+        parts = (msg.text or "").strip().split()
+        if len(parts) < 2 or not parts[1].isdigit():
+            bot.reply_to(
+                msg,
+                f"Durasi saat ini: <b>{_resolve_member_days(get_setting_fn)} hari</b>.\n"
+                "Ubah dengan: <code>/setmemberdays &lt;1-365&gt;</code>",
+                parse_mode="HTML",
+            )
+            return
+        days = max(1, min(365, int(parts[1])))
+        set_setting_fn("aurora_member_days", str(days))
+        bot.reply_to(msg, f"✅ Durasi klaim member diset ke <b>{days} hari</b>.", parse_mode="HTML")
+
+    @bot.message_handler(commands=["licsyncmembers"])
+    def cmd_lic_sync_members(msg):
+        if msg.from_user.id != admin_id:
+            return
+        wait_m = bot.reply_to(msg, "🔄 Memeriksa seluruh lisensi member terhadap grup privat Aurora...")
+        ok, res = _sync_revoked_members(bot, get_setting_fn)
+        if not ok:
+            bot.edit_message_text(
+                f"❌ Sync gagal: <code>{_esc(res.get('error'))}</code>",
+                wait_m.chat.id,
+                wait_m.message_id,
+                parse_mode="HTML",
+            )
+            return
+        revoked = res.get("revoked") or []
+        lines = [
+            "<b>🔄 Hasil Sync Member AuroraX</b>",
+            f"Diperiksa: <b>{res.get('checked', 0)}</b> lisensi member aktif",
+            f"Dicabut (keluar/di-kick): <b>{len(revoked)}</b>",
+        ]
+        if res.get("skippedErrors"):
+            lines.append(f"Dilewati (error cek Telegram): <b>{res['skippedErrors']}</b>")
+        for kc, note, st in revoked[:20]:
+            lines.append(f"• <code>{_esc(kc)}</code> ({_esc(note)} — {_esc(st)})")
+        bot.edit_message_text(
+            "\n".join(lines),
+            wait_m.chat.id,
+            wait_m.message_id,
+            parse_mode="HTML",
+            reply_markup=_build_panel_keyboard(),
+        )
 
     @bot.message_handler(commands=["lic", "license"])
     def cmd_lic_panel(msg):
@@ -374,6 +665,28 @@ def register_license_handlers(bot, admin_id: int, get_setting_fn, set_setting_fn
             )
             return
 
+        if action == "syncmembers":
+            bot.answer_callback_query(c.id, "Menyinkronkan member...")
+            ok, res = _sync_revoked_members(bot, get_setting_fn)
+            if not ok:
+                bot.send_message(c.message.chat.id, f"❌ Sync gagal: <code>{_esc(res.get('error'))}</code>", parse_mode="HTML")
+                return
+            revoked = res.get("revoked") or []
+            lines = [
+                "<b>🔄 Hasil Sync Member AuroraX</b>",
+                f"Diperiksa: <b>{res.get('checked', 0)}</b> · Dicabut: <b>{len(revoked)}</b>",
+            ]
+            for kc, note, st in revoked[:20]:
+                lines.append(f"• <code>{_esc(kc)}</code> ({_esc(note)} — {_esc(st)})")
+            bot.edit_message_text(
+                "\n".join(lines),
+                c.message.chat.id,
+                c.message.message_id,
+                parse_mode="HTML",
+                reply_markup=_build_panel_keyboard(),
+            )
+            return
+
         if action == "gen" and len(parts) >= 3 and parts[2].isdigit():
             days = int(parts[2])
             ok, data = _api_call("POST", "/v1/admin/licenses/generate", get_setting_fn, payload={"days": days, "count": 1, "note": ""})
@@ -457,7 +770,6 @@ def register_license_handlers(bot, admin_id: int, get_setting_fn, set_setting_fn
             bot.answer_callback_query(c.id)
             return
 
-        # Refresh card after extend/reset/revoke/unrevoke
         ok_info, info_data = _api_call("GET", "/v1/admin/licenses/info", get_setting_fn, params={"key": key_code})
         if ok_info:
             lic = info_data.get("license") or {}
