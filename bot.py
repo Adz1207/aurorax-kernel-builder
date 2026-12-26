@@ -5449,6 +5449,11 @@ def list_test_users(msg):
     bot.reply_to(msg, "*Daftar Tester Gratis (Bebas QRIS):*\n" + text, parse_mode="Markdown")
 
 
+from aurorax.license_api import register_license_handlers  # noqa: E402
+
+register_license_handlers(bot, ADMIN_ID, get_setting, set_setting)
+
+
 @bot.message_handler(commands=["addvadmin"])
 def cmd_add_voucher_admin(msg):
     if msg.from_user.id != ADMIN_ID:
