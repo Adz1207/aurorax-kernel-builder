@@ -154,7 +154,39 @@ def _build_panel_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton("📊 Statistik", callback_data="lic:stats"),
     )
     kb.add(InlineKeyboardButton("🔄 Sync Member Grup Sekarang", callback_data="lic:syncmembers"))
+    kb.add(InlineKeyboardButton("🚀 Kelola Force OTA Update", callback_data="lic:ota"))
     return kb
+
+
+def _build_ota_keyboard() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardMarkup(row_width=1)
+    kb.add(InlineKeyboardButton("⛔ Nonaktifkan Force Update (min=0)", callback_data="lic:ota_disable"))
+    kb.add(InlineKeyboardButton("⬅️ Panel Lisensi", callback_data="lic:panel"))
+    return kb
+
+
+def _format_ota_text(ota: dict) -> str:
+    min_vc = int(ota.get("minVersionCode") or 0)
+    latest_vc = int(ota.get("latestVersionCode") or 0)
+    latest_vn = _esc(ota.get("latestVersionName") or "-")
+    url = _esc(ota.get("downloadUrl") or "-")
+    sha = _esc(ota.get("sha256") or "-")
+    changelog = _esc(ota.get("changelog") or "-")
+    mode = "🔒 <b>WAJIB UPDATE AKTIF</b>" if (min_vc > 0 and ota.get("downloadUrl")) else "ℹ️ Opsional / Nonaktif"
+    return "\n".join([
+        "<b>🚀 Kontrol Force OTA AuroraX Installer</b>",
+        f"Mode: {mode}",
+        f"Min VersionCode (Wajib): <code>{min_vc}</code>",
+        f"Latest VersionCode: <code>{latest_vc}</code> ({latest_vn})",
+        f"APK URL: <code>{url}</code>",
+        f"SHA-256: <code>{sha}</code>",
+        f"Changelog: {changelog}",
+        "",
+        "<b>Perintah Admin OTA:</b>",
+        "• <code>/setota &lt;minCode&gt; &lt;latestCode&gt; &lt;verName&gt; &lt;apkUrl&gt; [| changelog]</code>",
+        "• <code>/setotamin &lt;minCode&gt;</code> (isi <code>0</code> untuk mematikan blokir wajib)",
+        "• <code>/setotasha &lt;sha256|clear&gt;</code>",
+    ])
 
 
 def _build_license_action_keyboard(key_code: str, status: str) -> InlineKeyboardMarkup:
@@ -183,6 +215,7 @@ def _format_panel_text(get_setting_fn) -> str:
         f"Grup Member: {grp_line}",
         "",
         "<b>Perintah Admin:</b>",
+        "• <code>/ota</code> · <code>/setota</code> · <code>/setotamin</code> — Kontrol Force OTA Update",
         "• <code>/setmembergroup [chat_id]</code> — Set grup privat member (bisa langsung di dalam grup)",
         "• <code>/setmemberdays &lt;hari&gt;</code> — Durasi per klaim member (default 30)",
         "• <code>/licsyncmembers</code> — Cabut otomatis member yg keluar/di-kick",
@@ -268,8 +301,84 @@ def _start_member_sync_thread(bot, admin_id: int, get_setting_fn):
     t.start()
 
 
+def handle_member_claim(bot, msg, get_setting_fn):
+    """Verifikasi keanggotaan grup privat member Aurora lalu terbitkan/perpanjang kode akses personal."""
+    if msg.chat.type != "private":
+        bot.reply_to(
+            msg,
+            "🔒 Demi keamanan kode akses pribadi Anda, silakan kirim perintah <code>/klaim</code> langsung lewat <b>chat pribadi (PM)</b> ke bot ini.",
+            parse_mode="HTML",
+        )
+        return
+
+    group_ref = _resolve_member_group(get_setting_fn)
+    if not group_ref:
+        bot.reply_to(msg, "⚠️ Fitur klaim member sedang dalam pengaturan admin. Silakan coba lagi nanti.")
+        return
+
+    uid = msg.from_user.id
+    uname = (msg.from_user.username or "").strip()
+    is_member, status = _check_is_active_group_member(bot, group_ref, uid)
+
+    if not is_member:
+        if status.startswith("CHECK_ERROR:"):
+            bot.reply_to(
+                msg,
+                "⚠️ Gagal memverifikasi keanggotaan grup member saat ini. Pastikan bot adalah admin di grup member Aurora lalu coba lagi.",
+            )
+        else:
+            bot.reply_to(
+                msg,
+                "⛔ <b>Akses Khusus Member Aktif Aurora</b>\n\n"
+                "Akun Telegram Anda belum terdaftar di grup privat Member Aurora.\n"
+                "• Jika Anda member Aurora, pastikan sudah bergabung di grup privat member lalu ketik <code>/klaim</code> lagi.\n"
+                "• Jika bukan member Aurora, hubungi admin untuk mendapatkan lisensi berlangganan non-member.",
+                parse_mode="HTML",
+            )
+        return
+
+    days = _resolve_member_days(get_setting_fn)
+    ok, data = _api_call(
+        "POST",
+        "/v1/admin/licenses/member-claim",
+        get_setting_fn,
+        payload={
+            "telegramUserId": str(uid),
+            "telegramUsername": uname,
+            "durationDays": days,
+        },
+    )
+    if not ok:
+        bot.reply_to(msg, f"❌ Gagal memproses klaim akses: <code>{_esc(data.get('error'))}</code>", parse_mode="HTML")
+        return
+
+    lic = data.get("license") or {}
+    action = data.get("action", "existing")
+    header = {
+        "created": "✅ <b>Kode Akses Member Aurora Berhasil Dibuat</b>",
+        "renewed": "🔄 <b>Kode Akses Member Aurora Diperpanjang</b>",
+    }.get(action, "🔑 <b>Kode Akses Member Aurora Anda</b>")
+
+    bot.reply_to(
+        msg,
+        "\n".join([
+            header,
+            "",
+            f"Kode: <code>{_esc(lic.get('keyCode'))}</code>",
+            f"Berlaku s/d: <b>{_esc(lic.get('expiresAtWib'))}</b> ({lic.get('remainingDays', 0)} hari lagi)",
+            "",
+            "<b>Cara pakai di AuroraX Installer:</b>",
+            "1. Tap kode di atas untuk menyalin.",
+            "2. Buka <b>AuroraX Installer</b> → tempel di kolom <i>Kode akses / lisensi</i> → ketuk <b>Aktifkan Akses</b>.",
+            "",
+            "<i>⚠️ 1 kode hanya untuk 1 HP aktif (bebas pindah HP) dan terikat dengan status keanggotaan grup member Anda.</i>",
+        ]),
+        parse_mode="HTML",
+    )
+
+
 def register_license_handlers(bot, admin_id: int, get_setting_fn, set_setting_fn):
-    """Daftarkan seluruh command member (/klaim) & panel admin lisensi AuroraX Installer ke instance bot."""
+    """Daftarkan seluruh command member (/klaim), Force OTA, & panel admin lisensi AuroraX Installer ke instance bot."""
 
     _start_member_sync_thread(bot, admin_id, get_setting_fn)
 
@@ -278,78 +387,7 @@ def register_license_handlers(bot, admin_id: int, get_setting_fn, set_setting_fn
     # -----------------------------------------------------------------------
     @bot.message_handler(commands=["klaim", "klaimakses"])
     def cmd_member_claim(msg):
-        if msg.chat.type != "private":
-            bot.reply_to(
-                msg,
-                "🔒 Demi keamanan kode akses pribadi Anda, silakan kirim perintah <code>/klaim</code> langsung lewat <b>chat pribadi (PM)</b> ke bot ini.",
-                parse_mode="HTML",
-            )
-            return
-
-        group_ref = _resolve_member_group(get_setting_fn)
-        if not group_ref:
-            bot.reply_to(msg, "⚠️ Fitur klaim member sedang dalam pengaturan admin. Silakan coba lagi nanti.")
-            return
-
-        uid = msg.from_user.id
-        uname = (msg.from_user.username or "").strip()
-        is_member, status = _check_is_active_group_member(bot, group_ref, uid)
-
-        if not is_member:
-            if status.startswith("CHECK_ERROR:"):
-                bot.reply_to(
-                    msg,
-                    "⚠️ Gagal memverifikasi keanggotaan grup member saat ini. Pastikan bot adalah admin di grup member Aurora lalu coba lagi.",
-                )
-            else:
-                bot.reply_to(
-                    msg,
-                    "⛔ <b>Akses Khusus Member Aktif Aurora</b>\n\n"
-                    "Akun Telegram Anda belum terdaftar di grup privat Member Aurora.\n"
-                    "• Jika Anda member Aurora, pastikan sudah bergabung di grup privat member lalu ketik <code>/klaim</code> lagi.\n"
-                    "• Jika bukan member Aurora, hubungi admin untuk mendapatkan lisensi berlangganan non-member.",
-                    parse_mode="HTML",
-                )
-            return
-
-        days = _resolve_member_days(get_setting_fn)
-        ok, data = _api_call(
-            "POST",
-            "/v1/admin/licenses/member-claim",
-            get_setting_fn,
-            payload={
-                "telegramUserId": str(uid),
-                "telegramUsername": uname,
-                "durationDays": days,
-            },
-        )
-        if not ok:
-            bot.reply_to(msg, f"❌ Gagal memproses klaim akses: <code>{_esc(data.get('error'))}</code>", parse_mode="HTML")
-            return
-
-        lic = data.get("license") or {}
-        action = data.get("action", "existing")
-        header = {
-            "created": "✅ <b>Kode Akses Member Aurora Berhasil Dibuat</b>",
-            "renewed": "🔄 <b>Kode Akses Member Aurora Diperpanjang</b>",
-        }.get(action, "🔑 <b>Kode Akses Member Aurora Anda</b>")
-
-        bot.reply_to(
-            msg,
-            "\n".join([
-                header,
-                "",
-                f"Kode: <code>{_esc(lic.get('keyCode'))}</code>",
-                f"Berlaku s/d: <b>{_esc(lic.get('expiresAtWib'))}</b> ({lic.get('remainingDays', 0)} hari lagi)",
-                "",
-                "<b>Cara pakai di AuroraX Installer:</b>",
-                "1. Tap kode di atas untuk menyalin.",
-                "2. Buka <b>AuroraX Installer</b> → tempel di kolom <i>Kode akses / lisensi</i> → ketuk <b>Aktifkan Akses</b>.",
-                "",
-                "<i>⚠️ 1 kode hanya untuk 1 HP aktif (bebas pindah HP) dan terikat dengan status keanggotaan grup member Anda.</i>",
-            ]),
-            parse_mode="HTML",
-        )
+        handle_member_claim(bot, msg, get_setting_fn)
 
     # -----------------------------------------------------------------------
     # Admin Setup & Management Commands
@@ -646,6 +684,124 @@ def register_license_handlers(bot, admin_id: int, get_setting_fn, set_setting_fn
             return
         bot.reply_to(msg, _format_stats_text(data), parse_mode="HTML", reply_markup=_build_panel_keyboard())
 
+    @bot.message_handler(commands=["ota"])
+    def cmd_ota_status(msg):
+        if msg.from_user.id != admin_id:
+            return
+        ok, data = _api_call("GET", "/v1/admin/ota", get_setting_fn)
+        if not ok:
+            bot.reply_to(msg, f"❌ Gagal memuat status OTA: <code>{_esc(data.get('error'))}</code>", parse_mode="HTML")
+            return
+        bot.reply_to(
+            msg,
+            _format_ota_text(data.get("ota") or {}),
+            parse_mode="HTML",
+            reply_markup=_build_ota_keyboard(),
+        )
+
+    @bot.message_handler(commands=["setota"])
+    def cmd_set_ota(msg):
+        if msg.from_user.id != admin_id:
+            return
+        raw = (msg.text or "").strip()
+        cmd_parts = raw.split(maxsplit=1)
+        if len(cmd_parts) < 2:
+            bot.reply_to(
+                msg,
+                "Format:\n"
+                "<code>/setota &lt;minVersionCode&gt; &lt;latestVersionCode&gt; &lt;versionName&gt; &lt;httpsApkUrl&gt; [| changelog]</code>\n\n"
+                "Contoh Force Update:\n"
+                "<code>/setota 66 66 2.4.1 https://dl.getauroramodule.my.id/app/AuroraX-Installer.apk | Verifikasi member baru &amp; perbaikan bug</code>\n\n"
+                "<i>Tips: isi minVersionCode = 0 jika hanya ingin notif update opsional (tidak memblokir app).</i>",
+                parse_mode="HTML",
+            )
+            return
+
+        arg_body = cmd_parts[1]
+        if "|" in arg_body:
+            head, changelog = arg_body.split("|", 1)
+            changelog = changelog.strip()
+        else:
+            head, changelog = arg_body, ""
+
+        tokens = head.strip().split()
+        if len(tokens) < 4 or not tokens[0].isdigit() or not tokens[1].isdigit():
+            bot.reply_to(
+                msg,
+                "❌ Parameter tidak valid.\nFormat: <code>/setota &lt;minCode&gt; &lt;latestCode&gt; &lt;verName&gt; &lt;httpsApkUrl&gt; [| changelog]</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        min_vc = int(tokens[0])
+        latest_vc = int(tokens[1])
+        ver_name = tokens[2].strip()
+        apk_url = tokens[3].strip()
+        if not apk_url.startswith("https://"):
+            bot.reply_to(msg, "❌ URL APK harus diawali <code>https://</code>", parse_mode="HTML")
+            return
+
+        payload = {
+            "minVersionCode": min_vc,
+            "latestVersionCode": latest_vc,
+            "latestVersionName": ver_name,
+            "downloadUrl": apk_url,
+            "changelog": changelog,
+        }
+        ok, data = _api_call("POST", "/v1/admin/ota", get_setting_fn, payload=payload)
+        if not ok:
+            bot.reply_to(msg, f"❌ Gagal menyimpan OTA: <code>{_esc(data.get('error'))}</code>", parse_mode="HTML")
+            return
+        bot.reply_to(
+            msg,
+            "✅ <b>Konfigurasi Force OTA Berhasil Diperbarui!</b>\n\n" + _format_ota_text(data.get("ota") or {}),
+            parse_mode="HTML",
+            reply_markup=_build_ota_keyboard(),
+        )
+
+    @bot.message_handler(commands=["setotamin"])
+    def cmd_set_ota_min(msg):
+        if msg.from_user.id != admin_id:
+            return
+        parts = (msg.text or "").strip().split()
+        if len(parts) < 2 or not parts[1].isdigit():
+            bot.reply_to(msg, "Format: <code>/setotamin &lt;minVersionCode&gt;</code> (isi 0 untuk menonaktifkan Force Update)", parse_mode="HTML")
+            return
+        min_vc = int(parts[1])
+        ok, data = _api_call("POST", "/v1/admin/ota", get_setting_fn, payload={"minVersionCode": min_vc})
+        if not ok:
+            bot.reply_to(msg, f"❌ Gagal memperbarui minVersionCode: <code>{_esc(data.get('error'))}</code>", parse_mode="HTML")
+            return
+        bot.reply_to(
+            msg,
+            "✅ <b>Min VersionCode OTA Diperbarui!</b>\n\n" + _format_ota_text(data.get("ota") or {}),
+            parse_mode="HTML",
+            reply_markup=_build_ota_keyboard(),
+        )
+
+    @bot.message_handler(commands=["setotasha"])
+    def cmd_set_ota_sha(msg):
+        if msg.from_user.id != admin_id:
+            return
+        parts = (msg.text or "").strip().split()
+        if len(parts) < 2:
+            bot.reply_to(msg, "Format: <code>/setotasha &lt;sha256_64_hex|clear&gt;</code>", parse_mode="HTML")
+            return
+        val = "" if parts[1].lower() in ("clear", "none", "-") else parts[1].strip().lower()
+        if val and (len(val) != 64 or any(c not in "0123456789abcdef" for c in val)):
+            bot.reply_to(msg, "❌ SHA-256 harus tepat 64 karakter hex (atau ketik <code>/setotasha clear</code>).", parse_mode="HTML")
+            return
+        ok, data = _api_call("POST", "/v1/admin/ota", get_setting_fn, payload={"sha256": val})
+        if not ok:
+            bot.reply_to(msg, f"❌ Gagal menyimpan SHA-256 OTA: <code>{_esc(data.get('error'))}</code>", parse_mode="HTML")
+            return
+        bot.reply_to(
+            msg,
+            "✅ <b>SHA-256 OTA Diperbarui!</b>\n\n" + _format_ota_text(data.get("ota") or {}),
+            parse_mode="HTML",
+            reply_markup=_build_ota_keyboard(),
+        )
+
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("lic:"))
     def cb_lic_action(c):
         if c.from_user.id != admin_id:
@@ -662,6 +818,36 @@ def register_license_handlers(bot, admin_id: int, get_setting_fn, set_setting_fn
                 c.message.message_id,
                 parse_mode="HTML",
                 reply_markup=_build_panel_keyboard(),
+            )
+            return
+
+        if action == "ota":
+            ok, data = _api_call("GET", "/v1/admin/ota", get_setting_fn)
+            if not ok:
+                bot.answer_callback_query(c.id, f"Gagal: {data.get('error')}"[:180], show_alert=True)
+                return
+            bot.answer_callback_query(c.id)
+            bot.edit_message_text(
+                _format_ota_text(data.get("ota") or {}),
+                c.message.chat.id,
+                c.message.message_id,
+                parse_mode="HTML",
+                reply_markup=_build_ota_keyboard(),
+            )
+            return
+
+        if action == "ota_disable":
+            ok, data = _api_call("POST", "/v1/admin/ota", get_setting_fn, payload={"minVersionCode": 0})
+            if not ok:
+                bot.answer_callback_query(c.id, f"Gagal: {data.get('error')}"[:180], show_alert=True)
+                return
+            bot.answer_callback_query(c.id, "Force Update dinonaktifkan (min=0)")
+            bot.edit_message_text(
+                _format_ota_text(data.get("ota") or {}),
+                c.message.chat.id,
+                c.message.message_id,
+                parse_mode="HTML",
+                reply_markup=_build_ota_keyboard(),
             )
             return
 

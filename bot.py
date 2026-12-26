@@ -1618,7 +1618,12 @@ def menu(msg):
     uid = msg.from_user.id
     user_state.pop(uid, None)
     ref_id = 0
-    parts = msg.text.split()
+    parts = (msg.text or "").split()
+    if len(parts) >= 2 and parts[1].lower() in ("klaim", "klaimakses"):
+        from aurorax.license_api import handle_member_claim
+
+        handle_member_claim(bot, msg, get_setting)
+        return
     if len(parts) == 2 and parts[1].startswith("ref_"):
         try:
             ref_id = int(parts[1][4:])
