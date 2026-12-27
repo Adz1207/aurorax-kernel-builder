@@ -125,9 +125,8 @@ jobs:
         env:
           GKI_BRANCH: ${{ github.event.inputs.gki_branch }}
           SU_VARIANT: ${{ github.event.inputs.su_variant }}
-          AURORA_MANAGER_SIGN_SIZE: ${{ vars.AURORA_MANAGER_SIGN_SIZE }}
-          AURORA_MANAGER_SIGN_HASH: ${{ vars.AURORA_MANAGER_SIGN_HASH }}
-          AURORA_MANAGER_PKG: ${{ vars.AURORA_MANAGER_PACKAGE || 'com.aurora.manager' }}
+          AURORA_MANAGER_SIGN_SIZE: ${{ vars.AURORA_MANAGER_SIGN_SIZE || '0x320' }}
+          AURORA_MANAGER_SIGN_HASH: ${{ vars.AURORA_MANAGER_SIGN_HASH || '27fae3e1120257de1328b0dba0d7818825fc5f48e591a7ed0f9006b1f6a12d53' }}
         run: |
           set -euo pipefail
           git clone --depth=1 --branch "$GKI_BRANCH" https://android.googlesource.com/kernel/common kernel
@@ -148,8 +147,6 @@ jobs:
             grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
             grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
             python3 - << 'PYEOF'
-          import os
-          import re
           from pathlib import Path
 
           # 1. Kconfig: allow CONFIG_KSU=y (upstream enforces `depends on m` for LKM-only)
@@ -197,54 +194,6 @@ jobs:
           s = s.replace(old_kd_dir, new_kd_dir, 1)
           assert "REPO_NAME := YukiSU\n" in s, "Kbuild REPO_NAME anchor not found"
           s = s.replace("REPO_NAME := YukiSU\n", "REPO_NAME := AuroraSU\n", 1)
-
-          # 5. If Aurora Manager signing cert vars are configured, bind kernel trust to Aurora Manager (com.aurora.manager)
-          sign_size = os.environ.get("AURORA_MANAGER_SIGN_SIZE", "").strip()
-          sign_hash = os.environ.get("AURORA_MANAGER_SIGN_HASH", "").strip().lower()
-          mgr_pkg = os.environ.get("AURORA_MANAGER_PKG", "com.aurora.manager").strip() or "com.aurora.manager"
-          if sign_size and sign_hash:
-              assert re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)", sign_size), f"Invalid AURORA_MANAGER_SIGN_SIZE: {sign_size}"
-              assert re.fullmatch(r"[0-9a-f]{64}", sign_hash), f"Invalid AURORA_MANAGER_SIGN_HASH: {sign_hash}"
-              ms = Path("KernelSU/kernel/manager/manager_sign.h")
-              ms_text = ms.read_text()
-              old_exp = (
-                  "#define EXPECTED_SIZE 0x2c6\n"
-                  "#define EXPECTED_HASH                                                          \\\n"
-                  '\t"45bd30fe301b6a6ff798e0ae930606d5f443c16f078a95ec9d82d326498ed1c3"\n'
-                  "\n"
-                  "#define LEGACY_SIZE 0x29c\n"
-                  "#define LEGACY_HASH                                                            \\\n"
-                  '\t"39559b380d4c0191eed81b7eba61533b6a2f247bc55bceba4259e983673f58b7"'
-              )
-              new_exp = (
-                  f"#define EXPECTED_SIZE {sign_size}\n"
-                  f'#define EXPECTED_HASH "{sign_hash}"\n'
-                  "\n"
-                  f"#define LEGACY_SIZE {sign_size}\n"
-                  f'#define LEGACY_HASH "{sign_hash}"'
-              )
-              assert old_exp in ms_text, "manager_sign.h anchor not found"
-              ms.write_text(ms_text.replace(old_exp, new_exp, 1))
-
-              asgn = Path("KernelSU/kernel/manager/apk_sign.c")
-              asgn_text = asgn.read_text()
-              asgn_text = asgn_text.replace(
-                  '{EXPECTED_SIZE, EXPECTED_HASH, APK_SIGN_FLAG_TRUSTED, "YukiSU"}',
-                  '{EXPECTED_SIZE, EXPECTED_HASH, APK_SIGN_FLAG_TRUSTED, "Aurora Manager"}',
-                  1,
-              )
-              asgn_text = asgn_text.replace(
-                  '{LEGACY_SIZE, LEGACY_HASH, APK_SIGN_FLAG_TRUSTED, "YukiSU (legacy)"}',
-                  '{LEGACY_SIZE, LEGACY_HASH, APK_SIGN_FLAG_TRUSTED, "Aurora Manager"}',
-                  1,
-              )
-              asgn.write_text(asgn_text)
-
-              s += f'\nccflags-y += -DKSU_MANAGER_PACKAGE=\\"{mgr_pkg}\\"\n'
-              print(f"[AuroraSU] Bound kernel manager trust to {mgr_pkg} (size={sign_size})")
-          else:
-              print("::warning::AURORA_MANAGER_SIGN_SIZE/HASH belum diset di Repository Variables — jalankan workflow Build Aurora Manager APK lalu simpan kedua nilai tersebut.")
-
           kb.write_text(s)
           print("[AuroraSU] Built-in patches applied successfully.")
           PYEOF
@@ -252,6 +201,81 @@ jobs:
             echo "Integrating pinned FinaSU (LyraVoid/FinaSU)..."
             curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
           fi
+
+          # Universal Multi-Manager Injection: trust Aurora Manager (com.aurora.manager) + all major KSU managers across every GKI SU variant
+          python3 - << 'PYEOF'
+          import os
+          import re
+          from pathlib import Path
+
+          variant = os.environ.get("SU_VARIANT", "finasu").strip().lower()
+          sign_size = os.environ.get("AURORA_MANAGER_SIGN_SIZE", "0x320").strip() or "0x320"
+          sign_hash = (os.environ.get("AURORA_MANAGER_SIGN_HASH", "") or "27fae3e1120257de1328b0dba0d7818825fc5f48e591a7ed0f9006b1f6a12d53").strip().lower()
+          assert re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)", sign_size), f"Invalid AURORA_MANAGER_SIGN_SIZE: {sign_size}"
+          assert re.fullmatch(r"[0-9a-f]{64}", sign_hash), f"Invalid AURORA_MANAGER_SIGN_HASH: {sign_hash}"
+
+          apk_sign = Path("drivers/kernelsu/manager/apk_sign.c")
+          assert apk_sign.is_file(), f"Missing {apk_sign}"
+          s = apk_sign.read_text()
+
+          EXTRA_MANAGERS = [
+              (sign_size, sign_hash, "Aurora Manager"),
+              ("0x033b", "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6", "KernelSU"),
+              ("0x3e6", "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7", "KernelSU-Next"),
+              ("0x2cc", "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458", "FinaSU"),
+              ("0x377", "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64", "BakaSU/ReSukiSU"),
+              ("0x375", "484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588", "KowSU"),
+              ("0x35c", "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef", "SukiSU"),
+              ("0x180", "7e0c6d7278a3bb8e364e0fcba95afaf3666cf5ff3c245a3b63c8833bd0445cc4", "MKSU"),
+              ("0x396", "f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b", "RKSU"),
+              ("0x363", "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549", "xxKSU"),
+              ("0x2c6", "45bd30fe301b6a6ff798e0ae930606d5f443c16f078a95ec9d82d326498ed1c3", "YukiSU"),
+          ]
+
+          if variant in ("aurorasu", "yukisu"):
+              anchor = 'static apk_sign_key_t apk_sign_keys[] = {\n'
+              assert anchor in s, "AuroraSU apk_sign_keys anchor not found"
+              aurora_entry = f'    {{{sign_size}, "{sign_hash}", APK_SIGN_FLAG_TRUSTED, "Aurora Manager"}},\n'
+              s = s.replace(anchor, anchor + aurora_entry, 1)
+              # Auto-trust all preset KSU managers (KernelSU, KSUN, FinaSU, BakaSU/ReSukiSU, KowSU, SukiSU, RKSU, MKSU, xxKSU)
+              s = re.sub(r'(\{PRESET_SIZE_\w+,\s*PRESET_HASH_\w+,\s*)0(\s*,)', r'\1APK_SIGN_FLAG_TRUSTED\2', s)
+              apk_sign.write_text(s)
+              print(f"[MultiManager] AuroraSU: trusted Aurora Manager ({sign_size}) + all preset KSU managers")
+          elif variant == "bakasu":
+              anchor = '{ EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }, /* Baka-SU/BakaSU */\n'
+              assert anchor in s, "BakaSU apk_sign_keys anchor not found"
+              extra_rows = "".join(
+                  f'    {{ {sz}, "{h}" }}, /* {nm} */\n'
+                  for sz, h, nm in EXTRA_MANAGERS
+                  if nm not in ("KernelSU", "BakaSU/ReSukiSU", "KowSU")
+              )
+              s = s.replace(anchor, anchor + extra_rows, 1)
+              apk_sign.write_text(s)
+              print(f"[MultiManager] BakaSU: trusted BakaSU + Aurora Manager ({sign_size}) + all preset KSU managers")
+          elif variant == "kowsu":
+              anchor = 'return check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH);'
+              assert anchor in s, "KowSU is_manager_apk anchor not found"
+              checks = " ||\n        ".join(
+                  ['check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH)']
+                  + [f'check_v2_signature(path, {sz}, "{h}") /* {nm} */' for sz, h, nm in EXTRA_MANAGERS if nm != "KowSU"]
+              )
+              s = s.replace(anchor, f'return {checks};', 1)
+              apk_sign.write_text(s)
+              print(f"[MultiManager] KowSU: trusted KowSU + Aurora Manager ({sign_size}) + all preset KSU managers")
+          else:
+              # finasu
+              anchor = '    { FINASU_TRUSTED_SIZE, FINASU_TRUSTED_HASH, APK_SIGN_FLAG_TRUSTED, "FinaSU" },\n'
+              assert anchor in s, "FinaSU apk_sign_keys anchor not found"
+              aurora_and_yuki = (
+                  f'    {{ {sign_size}, "{sign_hash}", APK_SIGN_FLAG_TRUSTED, "Aurora Manager" }},\n'
+                  '    { 0x2c6, "45bd30fe301b6a6ff798e0ae930606d5f443c16f078a95ec9d82d326498ed1c3", APK_SIGN_FLAG_TRUSTED, "YukiSU" },\n'
+              )
+              s = s.replace(anchor, anchor + aurora_and_yuki, 1)
+              # Auto-trust all preset KSU managers in FinaSU too
+              s = re.sub(r'(\{\s*0x[0-9a-fA-F]+,\s*"[0-9a-f]{64}",\s*)0(\s*,)', r'\1APK_SIGN_FLAG_TRUSTED\2', s)
+              apk_sign.write_text(s)
+              print(f"[MultiManager] FinaSU: trusted FinaSU + Aurora Manager ({sign_size}) + all preset KSU managers")
+          PYEOF
 
       - name: Configure & Build GKI Kernel (SU Built-in)
         env:
@@ -295,6 +319,9 @@ jobs:
             scripts/config --file out/.config \
               -e KSU_HOOK_TRACEPOINT \
               -e KSU_DYNAMIC_MANAGER
+          elif [ "$SU_VARIANT" = "bakasu" ]; then
+            scripts/config --file out/.config \
+              -e KSU_MULTI_MANAGER_SUPPORT
           elif [ "$SU_VARIANT" = "aurorasu" ] || [ "$SU_VARIANT" = "yukisu" ]; then
             scripts/config --file out/.config \
               -e KRETPROBES \

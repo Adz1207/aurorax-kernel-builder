@@ -221,6 +221,9 @@ jobs:
           fi
 
       - name: Auto-Patch 4.19 & Integrate Mode
+        env:
+          AURORA_MANAGER_SIGN_SIZE: ${{ vars.AURORA_MANAGER_SIGN_SIZE || '0x320' }}
+          AURORA_MANAGER_SIGN_HASH: ${{ vars.AURORA_MANAGER_SIGN_HASH || '27fae3e1120257de1328b0dba0d7818825fc5f48e591a7ed0f9006b1f6a12d53' }}
         run: |
           set -o pipefail
           exec > >(tee -a build.log) 2>&1
@@ -886,6 +889,71 @@ jobs:
             fi
           elif [ "$MODE" = "finasu" ]; then
             curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
+          fi
+          # Universal Multi-Manager Injection: trust Aurora Manager (com.aurora.manager) + all major KSU managers
+          if [ "$MODE" = "ksun" ] || [ "$MODE" = "bakasu" ] || [ "$MODE" = "finasu" ]; then
+            python3 - << 'PYEOF'
+          import os
+          import re
+          from pathlib import Path
+
+          mode = os.environ.get("MODE", "").strip().lower()
+          sign_size = os.environ.get("AURORA_MANAGER_SIGN_SIZE", "0x320").strip() or "0x320"
+          sign_hash = (os.environ.get("AURORA_MANAGER_SIGN_HASH", "") or "27fae3e1120257de1328b0dba0d7818825fc5f48e591a7ed0f9006b1f6a12d53").strip().lower()
+          assert re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)", sign_size), f"Invalid AURORA_MANAGER_SIGN_SIZE: {sign_size}"
+          assert re.fullmatch(r"[0-9a-f]{64}", sign_hash), f"Invalid AURORA_MANAGER_SIGN_HASH: {sign_hash}"
+
+          apk_sign = Path("drivers/kernelsu/manager/apk_sign.c")
+          assert apk_sign.is_file(), f"Missing {apk_sign}"
+          s = apk_sign.read_text()
+
+          EXTRA_MANAGERS = [
+              (sign_size, sign_hash, "Aurora Manager"),
+              ("0x033b", "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6", "KernelSU"),
+              ("0x3e6", "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7", "KernelSU-Next"),
+              ("0x2cc", "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458", "FinaSU"),
+              ("0x377", "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64", "BakaSU/ReSukiSU"),
+              ("0x375", "484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588", "KowSU"),
+              ("0x35c", "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef", "SukiSU"),
+              ("0x180", "7e0c6d7278a3bb8e364e0fcba95afaf3666cf5ff3c245a3b63c8833bd0445cc4", "MKSU"),
+              ("0x396", "f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b", "RKSU"),
+              ("0x363", "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549", "xxKSU"),
+              ("0x2c6", "45bd30fe301b6a6ff798e0ae930606d5f443c16f078a95ec9d82d326498ed1c3", "YukiSU"),
+          ]
+
+          if mode == "ksun":
+              anchor = "return check_v2_signature(path, EXPECTED_MANAGER_SIZE, EXPECTED_MANAGER_HASH);"
+              assert anchor in s, "KSUN is_manager_apk anchor not found"
+              checks = " ||\n\t\t".join(
+                  ["check_v2_signature(path, EXPECTED_MANAGER_SIZE, EXPECTED_MANAGER_HASH)"]
+                  + [f'check_v2_signature(path, {sz}, "{h}") /* {nm} */' for sz, h, nm in EXTRA_MANAGERS if nm != "KernelSU-Next"]
+              )
+              s = s.replace(anchor, f"return {checks};", 1)
+              apk_sign.write_text(s)
+              print(f"[MultiManager] KSUN: trusted KSUN + Aurora Manager ({sign_size}) + all preset KSU managers")
+          elif mode == "bakasu":
+              anchor = "{ EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }, /* Baka-SU/BakaSU */\n"
+              assert anchor in s, "BakaSU apk_sign_keys anchor not found"
+              extra_rows = "".join(
+                  f'    {{ {sz}, "{h}" }}, /* {nm} */\n'
+                  for sz, h, nm in EXTRA_MANAGERS
+                  if nm not in ("KernelSU", "BakaSU/ReSukiSU", "KowSU")
+              )
+              s = s.replace(anchor, anchor + extra_rows, 1)
+              apk_sign.write_text(s)
+              print(f"[MultiManager] BakaSU: trusted BakaSU + Aurora Manager ({sign_size}) + all preset KSU managers")
+          elif mode == "finasu":
+              anchor = '    { FINASU_TRUSTED_SIZE, FINASU_TRUSTED_HASH, APK_SIGN_FLAG_TRUSTED, "FinaSU" },\n'
+              assert anchor in s, "FinaSU apk_sign_keys anchor not found"
+              aurora_and_yuki = (
+                  f'    {{ {sign_size}, "{sign_hash}", APK_SIGN_FLAG_TRUSTED, "Aurora Manager" }},\n'
+                  '    { 0x2c6, "45bd30fe301b6a6ff798e0ae930606d5f443c16f078a95ec9d82d326498ed1c3", APK_SIGN_FLAG_TRUSTED, "YukiSU" },\n'
+              )
+              s = s.replace(anchor, anchor + aurora_and_yuki, 1)
+              s = re.sub(r'(\{\s*0x[0-9a-fA-F]+,\s*"[0-9a-f]{64}",\s*)0(\s*,)', r'\1APK_SIGN_FLAG_TRUSTED\2', s)
+              apk_sign.write_text(s)
+              print(f"[MultiManager] FinaSU: trusted FinaSU + Aurora Manager ({sign_size}) + all preset KSU managers")
+          PYEOF
           fi
           # Compat shim for Linux < 4.14 (e.g. 4.4/4.9): rewrite missing headers & 4.4/4.9 API differences in drivers/kernelsu
           if [ -d drivers/kernelsu ]; then
