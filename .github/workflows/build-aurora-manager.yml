@@ -323,16 +323,16 @@ jobs:
           shutil.copy2(assets_dir / "ic_launcher_monochrome.png", nodpi_dir / "ic_launcher_monochrome.png")
           shutil.copy2(assets_dir / "ic_about_aurora.png", nodpi_dir / "ic_about_yukisu.png")
 
-          # Dark obsidian adaptive icon background so neon cyan/orange/pink gradient pops cleanly
+          # Clean white adaptive icon background matching the monochrome AuroraSU emblem
           colors_xml = res_dir / "values/colors.xml"
           replace_exact(
               colors_xml,
               '<color name="ic_launcher_background">@android:color/system_accent1_600</color>',
-              '<color name="ic_launcher_background">#0E1117</color>',
+              '<color name="ic_launcher_background">#FFFFFF</color>',
               "ic_launcher_background",
           )
 
-          # Render full-color Aurora-X logo in About screen (remove monochrome primary tint)
+          # Render theme-adaptive AuroraSU logo in About screen (crisp white in Dark Mode, black in Light Mode)
           replace_exact(
               about_kt,
               "                    Image(\n"
@@ -345,11 +345,12 @@ jobs:
               "                        painter = painterResource(R.drawable.ic_about_yukisu),\n"
               "                        contentDescription = null,\n"
               "                        modifier = Modifier.size(144.dp),\n"
+              "                        colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface),\n"
               "                    )",
-              "About full-color logo",
+              "About theme-adaptive logo",
           )
 
-          # Render full-color Aurora-X logo in Home TopAppBar (instead of spinning snowflake)
+          # Render theme-adaptive AuroraSU logo in Home TopAppBar (no snowflake rotation)
           replace_exact(
               home_kt,
               "            Icon(\n"
@@ -363,31 +364,21 @@ jobs:
               "            Icon(\n"
               "                painter = painterResource(R.drawable.ic_about_yukisu),\n"
               "                contentDescription = stringResource(R.string.app_name),\n"
-              "                tint = androidx.compose.ui.graphics.Color.Unspecified,\n"
+              "                tint = MaterialTheme.colorScheme.onSurface,\n"
               "                modifier = Modifier.size(38.dp),\n"
               "            )",
               "Home TopAppBar logo",
           )
 
-          # Render full-color Aurora-X icon in Module fallback card (avoid tinting PNG into flat silhouette)
+          # Render AuroraSU icon cleanly in Module fallback card
           module_kt = root / "manager/app/src/main/java/org/rouyashiki/yukisu/ui/screen/Module.kt"
           replace_exact(
               module_kt,
-              "                            Box(\n"
-              "                                modifier = Modifier\n"
-              "                                    .size(100.dp)\n"
-              "                                    .background(Color.White)\n"
-              "                            )\n"
               "                            Icon(\n"
               "                                painter = painterResource(id = R.drawable.ic_launcher_foreground),\n"
               "                                contentDescription = null,\n"
               "                                modifier = Modifier.size(150.dp)\n"
               "                            )",
-              "                            Box(\n"
-              "                                modifier = Modifier\n"
-              "                                    .size(100.dp)\n"
-              "                                    .background(Color(0xFF0E1117))\n"
-              "                            )\n"
               "                            Icon(\n"
               "                                painter = painterResource(id = R.drawable.ic_launcher_foreground),\n"
               "                                contentDescription = null,\n"
@@ -397,7 +388,7 @@ jobs:
               "Module fallback icon",
           )
 
-          print(f"[AuroraManager] Rebranded to '{app_name}' ({pkg_id}) with custom Aurora-X icons | strings.xml patched: {patched_xml}")
+          print(f"[AuroraManager] Rebranded to '{app_name}' ({pkg_id}) with revised AuroraSU icons | strings.xml patched: {patched_xml}")
           PYEOF
 
       - name: Setup Java 21
