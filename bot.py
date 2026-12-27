@@ -1015,13 +1015,14 @@ def process_queue_once(override_quota: bool = False) -> bool:
                 bot.send_message(schat, f"✅ Kuota server sudah reset! Order Smali Patcher *#{soid}* (API {sapi}) sekarang mulai diproses (±1–2 menit).", parse_mode="Markdown")
                 bot.send_message(ADMIN_ID, f"🔄 Auto-jalan Smali Order #{soid} setelah kuota reset.")
     if check_quota(EST_MIN_GKI)[0]:
-        w_gki = db.execute("SELECT order_id, chat_id, gki_branch, brand FROM gki_finasu_orders WHERE status='quota_wait' ORDER BY rowid ASC LIMIT 1").fetchone()
+        w_gki = db.execute("SELECT order_id, chat_id, gki_branch, brand, COALESCE(su_variant, 'finasu') FROM gki_finasu_orders WHERE status='quota_wait' ORDER BY rowid ASC LIMIT 1").fetchone()
         if w_gki:
-            goid, gchat, gbr, gbrand = w_gki
+            goid, gchat, gbr, gbrand, gsu = w_gki
+            gsu_lbl = GKI_SU_LABELS.get(gsu, "FinaSU")
             ok, st = start_gki_finasu_order(goid)
             if ok and st == "started":
-                bot.send_message(gchat, f"✅ Kuota server sudah reset! Order GKI FinaSU *#{goid}* ({gbr} | {gbrand}) sekarang mulai di-build (±15 menit).", parse_mode="Markdown")
-                bot.send_message(ADMIN_ID, f"🔄 Auto-jalan GKI FinaSU Order #{goid} setelah kuota reset.")
+                bot.send_message(gchat, f"✅ Kuota server sudah reset! Order GKI {gsu_lbl} *#{goid}* ({gbr} | {gbrand}) sekarang mulai di-build (±15 menit).", parse_mode="Markdown")
+                bot.send_message(ADMIN_ID, f"🔄 Auto-jalan GKI {gsu_lbl} Order #{goid} setelah kuota reset.")
     if check_quota(EST_MIN_BUILD)[0]:
         db.execute("UPDATE orders_v3 SET status='queued' WHERE status='quota_wait'")
         db.commit()
@@ -1268,7 +1269,7 @@ def build_main_menu(page: int = 0):
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
     kb.add(InlineKeyboardButton("🛒 Toko Digital (Game, Pulsa, PLN, E-Wallet)", callback_data="tool:digi"))
     kb.add(InlineKeyboardButton("🎟️ Beli Voucher Masa Aktif Aurora Module", callback_data="tool:voucher"))
-    kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU) - {fmt_coin(PRICE_AURORA)}", callback_data="tool:gkifinasu"))
+    kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU/YukiSU) - {fmt_coin(PRICE_AURORA)}", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - {fmt_coin(PRICE_SMALI)}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - {fmt_coin(PRICE_EXTRACT)}", callback_data="tool:extract"))
     kb.add(InlineKeyboardButton("🌐 Modifikasi TCP Congestion (AnyKernel / Recompile)", callback_data="tool:tcptweak"))
@@ -1479,7 +1480,7 @@ def register_bot_commands():
             BotCommand("toko", "🛒 Toko Digital (Game, Pulsa, PLN, E-Wallet)"),
             BotCommand("voucher", "🎟️ Beli Voucher Masa Aktif Aurora Module"),
             BotCommand("klaim", "🔑 Klaim Akses AuroraX Installer (Member)"),
-            BotCommand("finasu", "🔥 FinaSU Built-in (GKI 5.10–6.12)"),
+            BotCommand("finasu", "🔥 GKI Built-in (FinaSU/BakaSU/KowSU/YukiSU)"),
             BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
             BotCommand("extract", "📦 Extract Partisi ROM"),
             BotCommand("lz4", "🗜️ Extract .lz4 → .img Samsung (Gratis)"),
@@ -2981,12 +2982,13 @@ def pay_with_balance(c):
             bot.send_message(ADMIN_ID, f"[SMALI TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
     elif kind == "gki":
         row = db.execute(
-            "SELECT user_id, chat_id, gki_branch, brand, amount, status FROM gki_finasu_orders WHERE order_id=?",
+            "SELECT user_id, chat_id, gki_branch, brand, amount, status, COALESCE(su_variant, 'finasu') FROM gki_finasu_orders WHERE order_id=?",
             (oid,),
         ).fetchone()
         if not row or row[0] != uid or row[5] != "waiting_payment":
             return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
-        _, chat_id, gki_branch, brand, amt, _ = row
+        _, chat_id, gki_branch, brand, amt, _, su_variant = row
+        su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
         w_amt = wallet_price(amt)
         ok_pay, err_pay = atomic_charge_order("gki_finasu_orders", oid, uid, w_amt, next_status="paid")
         if not ok_pay:
@@ -2997,24 +2999,24 @@ def pay_with_balance(c):
             bot.answer_callback_query(c.id, f"Dibayar pakai saldo ({fmt_coin(w_amt)})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order GKI FinaSU *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+                f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order GKI {su_lbl} *#{oid}* menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
                 parse_mode="Markdown",
             )
         elif ok:
             bot.answer_callback_query(c.id, f"Dibayar pakai saldo ({fmt_coin(w_amt)})!")
             bot.send_message(
                 chat_id,
-                f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order GKI FinaSU Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
+                f"✅ Dibayar pakai Coin Wallet (*{fmt_coin(w_amt)}* — diskon wallet). Order GKI {su_lbl} Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
                 parse_mode="Markdown",
             )
-            bot.send_message(ADMIN_ID, f"[BAYAR COIN] GKI FinaSU Order #{oid} ({gki_branch} | {brand} | {fmt_coin(w_amt)} / Rp{w_amt:,}) dari User {uid} mulai di-build.")
+            bot.send_message(ADMIN_ID, f"[BAYAR COIN] GKI {su_lbl} Order #{oid} ({gki_branch} | {brand} | {fmt_coin(w_amt)} / Rp{w_amt:,}) dari User {uid} mulai di-build.")
         else:
             with wallet_lock:
                 db.execute("UPDATE gki_finasu_orders SET status='refunded' WHERE order_id=?", (oid,))
                 db.execute("UPDATE wallets SET balance = balance + ? WHERE user_id=?", (w_amt, uid))
                 db.commit()
             bot.answer_callback_query(c.id, f"Gagal trigger server ({state}), saldo dikembalikan.")
-            bot.send_message(ADMIN_ID, f"[GKI FINASU TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
+            bot.send_message(ADMIN_ID, f"[GKI {su_lbl.upper()} TRIGGER GAGAL] Order #{oid} ({state}), saldo user {uid} sudah dikembalikan.")
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("refund:"))
@@ -4027,19 +4029,20 @@ def cb_quota_override(c):
             return bot.edit_message_text(f"✅ Order Smali #{oid} DIIZINKAN (override kuota) & PATCHING...", c.message.chat.id, c.message.message_id)
         return bot.answer_callback_query(c.id, f"Gagal trigger ({state}).", show_alert=True)
     elif kind == "gki":
-        row = db.execute("SELECT chat_id, gki_branch, brand, status FROM gki_finasu_orders WHERE order_id=?", (oid,)).fetchone()
+        row = db.execute("SELECT chat_id, gki_branch, brand, status, COALESCE(su_variant, 'finasu') FROM gki_finasu_orders WHERE order_id=?", (oid,)).fetchone()
         if not row or row[3] not in ("quota_hold", "quota_wait"):
             return bot.answer_callback_query(c.id, "Order sudah diproses.")
-        chat_id, gki_branch, brand, _ = row
+        chat_id, gki_branch, brand, _, su_variant = row
+        su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
         if act == "wait":
             db.execute("UPDATE gki_finasu_orders SET status='quota_wait' WHERE order_id=?", (oid,))
             db.commit()
-            bot.send_message(chat_id, f"⏳ Order GKI FinaSU *#{oid}* dijadwalkan otomatis berjalan segera setelah kuota server reset.", parse_mode="Markdown")
-            return bot.edit_message_text(f"⏸️ Order GKI FinaSU #{oid} ditahan (auto-jalan setelah reset kuota).", c.message.chat.id, c.message.message_id)
+            bot.send_message(chat_id, f"⏳ Order GKI {su_lbl} *#{oid}* dijadwalkan otomatis berjalan segera setelah kuota server reset.", parse_mode="Markdown")
+            return bot.edit_message_text(f"⏸️ Order GKI {su_lbl} #{oid} ditahan (auto-jalan setelah reset kuota).", c.message.chat.id, c.message.message_id)
         ok, state = start_gki_finasu_order(oid, override_quota=True)
         if ok:
-            bot.send_message(chat_id, f"✅ Admin menyetujui penjadwalan! Order GKI FinaSU Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build (±12–16 menit).", parse_mode="Markdown")
-            return bot.edit_message_text(f"✅ Order GKI FinaSU #{oid} DIIZINKAN (override kuota) & BUILDING...", c.message.chat.id, c.message.message_id)
+            bot.send_message(chat_id, f"✅ Admin menyetujui penjadwalan! Order GKI {su_lbl} Built-in *#{oid}* ({gki_branch} | {brand}) mulai di-build (±12–16 menit).", parse_mode="Markdown")
+            return bot.edit_message_text(f"✅ Order GKI {su_lbl} #{oid} DIIZINKAN (override kuota) & BUILDING...", c.message.chat.id, c.message.message_id)
         return bot.answer_callback_query(c.id, f"Gagal trigger ({state}).", show_alert=True)
 
 
@@ -4407,7 +4410,7 @@ def finalize_gki_finasu_order(
         )
 
 
-@bot.message_handler(commands=["finasu", "bakasu", "kowsu"])
+@bot.message_handler(commands=["finasu", "bakasu", "kowsu", "yukisu"])
 def cmd_finasu(msg):
     cmd = (msg.text or "").split()[0].lstrip("/").split("@")[0].lower()
     if cmd in GKI_SU_LABELS:
@@ -4599,35 +4602,36 @@ def gki_finasu_admin_action(c):
         return
     _, act, oid = c.data.split(":")
     row = db.execute(
-        "SELECT user_id, chat_id, gki_branch, brand, amount, status FROM gki_finasu_orders WHERE order_id=?",
+        "SELECT user_id, chat_id, gki_branch, brand, amount, status, COALESCE(su_variant, 'finasu') FROM gki_finasu_orders WHERE order_id=?",
         (oid,),
     ).fetchone()
     if not row or row[5] != "waiting_verify":
         return bot.answer_callback_query(c.id, "Order sudah diproses.")
-    uid, chat_id, gki_branch, brand, amt, _ = row
+    uid, chat_id, gki_branch, brand, amt, _, su_variant = row
+    su_lbl = GKI_SU_LABELS.get(su_variant, "FinaSU")
     if act == "no":
         db.execute("UPDATE gki_finasu_orders SET status='rejected' WHERE order_id=?", (oid,))
         db.commit()
-        bot.send_message(chat_id, f"Order GKI FinaSU #{oid} ditolak admin.")
-        return bot.edit_message_caption(f"Order GKI FinaSU #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
+        bot.send_message(chat_id, f"Order GKI {su_lbl} #{oid} ditolak admin.")
+        return bot.edit_message_caption(f"Order GKI {su_lbl} #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
     reward_referrer(uid, amt)
     ok, state = start_gki_finasu_order(oid)
     if ok and state == "quota_hold":
         bot.send_message(
             chat_id,
-            f"✅ Pembayaran Order GKI FinaSU *#{oid}* diverifikasi! Order menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
+            f"✅ Pembayaran Order GKI {su_lbl} *#{oid}* diverifikasi! Order menunggu konfirmasi penjadwalan admin karena kuota server sedang penuh.",
             parse_mode="Markdown",
         )
-        bot.edit_message_caption(f"Order GKI FinaSU #{oid} APPROVED (QUOTA HOLD).", c.message.chat.id, c.message.message_id)
+        bot.edit_message_caption(f"Order GKI {su_lbl} #{oid} APPROVED (QUOTA HOLD).", c.message.chat.id, c.message.message_id)
     elif ok:
         bot.send_message(
             chat_id,
-            f"✅ Pembayaran Order GKI FinaSU Built-in *#{oid}* diverifikasi! Build berjalan di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
+            f"✅ Pembayaran Order GKI {su_lbl} Built-in *#{oid}* diverifikasi! Build berjalan di GitHub Actions (±12–16 menit). AnyKernel3 ZIP akan dikirim otomatis ke sini.",
             parse_mode="Markdown",
         )
-        bot.edit_message_caption(f"Order GKI FinaSU #{oid} APPROVED & BUILDING...", c.message.chat.id, c.message.message_id)
+        bot.edit_message_caption(f"Order GKI {su_lbl} #{oid} APPROVED & BUILDING...", c.message.chat.id, c.message.message_id)
     else:
-        bot.send_message(ADMIN_ID, f"Gagal trigger GKI FinaSU Order #{oid} ({state}).")
+        bot.send_message(ADMIN_ID, f"Gagal trigger GKI {su_lbl} Order #{oid} ({state}).")
         bot.answer_callback_query(c.id, f"Gagal trigger GitHub ({state}).", show_alert=True)
 
 
