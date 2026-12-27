@@ -41,11 +41,17 @@ jobs:
           set -euo pipefail
           git clone --filter=blob:none https://github.com/Rouyashiki/YukiSU src
           git -C src checkout "$YUKISU_COMMIT"
+          git -C src submodule update --init --recursive --depth=1 --jobs=8 || \
+            git -C src submodule update --init --recursive --jobs=8
           git -C src rev-parse HEAD
 
       - name: Prepare Release Signing Keystore
         id: keystore
         env:
+          SIGNING_KEY_STORE_BASE64: ${{ secrets.SIGNING_KEY_STORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
           PROD_KEYSTORE_B64: ${{ secrets.AURORA_KEYSTORE_B64 }}
           PROD_KEYSTORE_PASSWORD: ${{ secrets.AURORA_KEYSTORE_PASSWORD }}
           PROD_KEY_ALIAS: ${{ secrets.AURORA_KEY_ALIAS }}
@@ -53,16 +59,19 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          KS_PATH="$RUNNER_TEMP/aurora-release.jks"
-          if [ -n "$PROD_KEYSTORE_B64" ]; then
-            echo "Using persistent release keystore from GitHub Secrets."
-            printf '%s' "$PROD_KEYSTORE_B64" | base64 -d > "$KS_PATH"
-            KS_PASS="${PROD_KEYSTORE_PASSWORD:?AURORA_KEYSTORE_PASSWORD secret is required}"
-            K_ALIAS="${PROD_KEY_ALIAS:-aurora}"
-            K_PASS="${PROD_KEY_PASSWORD:-$KS_PASS}"
+          mkdir -p "$RUNNER_TEMP/keystore"
+          KS_PATH="$RUNNER_TEMP/keystore/aurorax.jks"
+          KS_B64="${SIGNING_KEY_STORE_BASE64:-${PROD_KEYSTORE_B64:-}}"
+          if [ -n "$KS_B64" ]; then
+            echo "Using persistent release keystore from GitHub Secrets (AuroraX-Installer format)."
+            printf '%s' "$KS_B64" | base64 --decode > "$KS_PATH"
+            KS_PASS="${SIGNING_STORE_PASSWORD:-${PROD_KEYSTORE_PASSWORD:-}}"
+            K_ALIAS="${SIGNING_KEY_ALIAS:-${PROD_KEY_ALIAS:-aurora}}"
+            K_PASS="${SIGNING_KEY_PASSWORD:-${PROD_KEY_PASSWORD:-$KS_PASS}}"
+            test -n "$KS_PASS" || { echo "ERROR: SIGNING_STORE_PASSWORD (atau AURORA_KEYSTORE_PASSWORD) secret wajib diisi!"; exit 1; }
             echo "generated=false" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::AURORA_KEYSTORE_B64 belum diset. Membuat keystore baru sementara — simpan file keystore dari artifact ke Secrets agar signature konsisten!"
+            echo "::warning::SIGNING_KEY_STORE_BASE64 belum diset di repo ini. Membuat keystore baru sementara — salin 4 secret signing dari AuroraX-Installer atau simpan artifact keystore ke Secrets agar signature konsisten!"
             KS_PASS="AuroraKeyStore2026!"
             K_ALIAS="aurora"
             K_PASS="$KS_PASS"
@@ -76,8 +85,8 @@ jobs:
               -storetype JKS \
               -keystore "$KS_PATH"
             mkdir -p "$RUNNER_TEMP/generated-keystore"
-            cp "$KS_PATH" "$RUNNER_TEMP/generated-keystore/aurora-release.jks"
-            base64 -w0 "$KS_PATH" > "$RUNNER_TEMP/generated-keystore/AURORA_KEYSTORE_B64.txt"
+            cp "$KS_PATH" "$RUNNER_TEMP/generated-keystore/aurorax.jks"
+            base64 -w0 "$KS_PATH" > "$RUNNER_TEMP/generated-keystore/SIGNING_KEY_STORE_BASE64.txt"
             echo "generated=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -381,7 +390,7 @@ jobs:
           if [ -n "$BOT_TOKEN" ] && [ -n "$ADMIN_CHAT_ID" ]; then
             KS_NOTE=""
             if [ "$GEN_KS" = "true" ]; then
-              KS_NOTE="\n⚠️ Keystore baru dibuat otomatis — unduh artifact 'aurora-generated-keystore-SAVE-TO-SECRETS' lalu simpan ke GitHub Secrets (AURORA_KEYSTORE_B64, AURORA_KEYSTORE_PASSWORD, AURORA_KEY_ALIAS, AURORA_KEY_PASSWORD) agar update APK selanjutnya konsisten."
+              KS_NOTE="\n⚠️ Keystore sementara dipakai karena secret belum diset — tambahkan 4 secret signing dari AuroraX-Installer (SIGNING_KEY_STORE_BASE64, SIGNING_STORE_PASSWORD, SIGNING_KEY_ALIAS, SIGNING_KEY_PASSWORD) atau simpan artifact 'aurora-generated-keystore-SAVE-TO-SECRETS' ke GitHub Secrets."
             fi
             CAP=$(printf '✅ Aurora Manager APK selesai di-build!\nPackage: %s\n\n🔑 Pasang ke GitHub Actions Variables (agar kernel AuroraSU mengenali APK ini):\n• AURORA_MANAGER_SIGN_SIZE = %s\n• AURORA_MANAGER_SIGN_HASH = %s%b' \
               "$PKG_ID" "$SIGN_SIZE" "$SIGN_HASH" "$KS_NOTE")
