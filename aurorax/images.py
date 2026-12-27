@@ -1,10 +1,12 @@
 import gzip
+import hashlib
 import io
 import os
 import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import zipfile
 import zlib
 
@@ -825,5 +827,503 @@ def rebrand_boot_image_bytes(raw: bytes, new_brand: str, new_builder: str = "") 
         "vermagic_intact": vermagic_intact,
         "new_banner": ver_res.get("banner", ""),
     }
+
+
+def _parse_cpio_newc(buf: bytes) -> tuple[list[dict], bytes]:
+    """Parse Linux newc (070701/070702) CPIO archive into list of entries + any trailing data."""
+    entries: list[dict] = []
+    pos = 0
+    n = len(buf)
+    while pos + 110 <= n:
+        magic = buf[pos : pos + 6]
+        if magic not in (b"070701", b"070702"):
+            break
+        fields = [int(buf[pos + 6 + i * 8 : pos + 14 + i * 8], 16) for i in range(13)]
+        ino, mode, uid, gid, nlink, mtime, filesize, devmaj, devmin, rdevmaj, rdevmin, namesize, check = fields
+        name_start = pos + 110
+        name_end = name_start + namesize
+        if name_end > n or namesize == 0:
+            break
+        raw_name = buf[name_start:name_end].rstrip(b"\x00").decode("utf-8", errors="surrogateescape")
+        data_start = (name_end + 3) & ~3
+        data_end = data_start + filesize
+        if data_end > n:
+            break
+        data = buf[data_start:data_end]
+        pos = (data_end + 3) & ~3
+        if raw_name == "TRAILER!!!":
+            # Skip NUL padding after TRAILER!!! up to next archive or EOF
+            while pos < n and buf[pos] == 0:
+                pos += 1
+            return entries, buf[pos:]
+        entries.append(
+            {
+                "magic": magic,
+                "ino": ino,
+                "mode": mode,
+                "uid": uid,
+                "gid": gid,
+                "nlink": nlink,
+                "mtime": mtime,
+                "devmaj": devmaj,
+                "devmin": devmin,
+                "rdevmaj": rdevmaj,
+                "rdevmin": rdevmin,
+                "check": check,
+                "name": raw_name,
+                "data": data,
+            }
+        )
+    return entries, b""
+
+
+def _build_cpio_newc(entries: list[dict], trailing: bytes = b"") -> bytes:
+    """Serialize CPIO newc entries + TRAILER!!! with proper 4-byte & 512-byte alignment."""
+    out = bytearray()
+
+    def _emit(e: dict, ino_override: int | None = None):
+        name_b = e["name"].encode("utf-8", errors="surrogateescape") + b"\x00"
+        data = e["data"]
+        ino = e["ino"] if ino_override is None else ino_override
+        hdr = (
+            "070701"
+            + f"{ino:08x}{e['mode']:08x}{e['uid']:08x}{e['gid']:08x}"
+            + f"{e['nlink']:08x}{e['mtime']:08x}{len(data):08x}"
+            + f"{e['devmaj']:08x}{e['devmin']:08x}{e['rdevmaj']:08x}{e['rdevmin']:08x}"
+            + f"{len(name_b):08x}{0:08x}"
+        ).encode("ascii")
+        out.extend(hdr)
+        out.extend(name_b)
+        if len(out) % 4:
+            out.extend(b"\x00" * (4 - (len(out) % 4)))
+        out.extend(data)
+        if len(out) % 4:
+            out.extend(b"\x00" * (4 - (len(out) % 4)))
+
+    for idx, e in enumerate(entries, start=1):
+        _emit(e, ino_override=e["ino"] if e["ino"] else idx)
+    _emit(
+        {
+            "ino": 0,
+            "mode": 0,
+            "uid": 0,
+            "gid": 0,
+            "nlink": 1,
+            "mtime": 0,
+            "devmaj": 0,
+            "devmin": 0,
+            "rdevmaj": 0,
+            "rdevmin": 0,
+            "name": "TRAILER!!!",
+            "data": b"",
+        }
+    )
+    if len(out) % 512:
+        out.extend(b"\x00" * (512 - (len(out) % 512)))
+    if trailing:
+        out.extend(trailing)
+    return bytes(out)
+
+
+def _norm_cpio_name(name: str) -> str:
+    n = name.lstrip("/")
+    while n.startswith("./"):
+        n = n[2:]
+    return n.rstrip("/")
+
+
+def _decompress_ramdisk(raw_rd: bytes) -> tuple[str, bytes]:
+    if not raw_rd:
+        return "empty", b""
+    if raw_rd[:6] in (b"070701", b"070702"):
+        return "raw", raw_rd
+    if raw_rd[:2] == b"\x1f\x8b":
+        return "gzip", gzip.decompress(raw_rd)
+    if raw_rd[:4] == b"\x02\x21\x4c\x18":
+        return "lz4_legacy", decompress_lz4_legacy(raw_rd)
+    if raw_rd[:4] == b"\x04\x22\x4d\x18":
+        if shutil.which("lz4"):
+            proc = subprocess.run(["lz4", "-d", "-c"], input=raw_rd, capture_output=True, timeout=60)
+            if proc.returncode == 0 and proc.stdout:
+                return "lz4_frame", proc.stdout
+        with tempfile.TemporaryDirectory(prefix="rdlz4_") as td:
+            inp = os.path.join(td, "in.lz4")
+            outp = os.path.join(td, "out.cpio")
+            with open(inp, "wb") as f:
+                f.write(raw_rd)
+            decompress_lz4_frame_file(inp, outp)
+            with open(outp, "rb") as f:
+                return "lz4_frame", f.read()
+    return "unknown", raw_rd
+
+
+def _recompress_ramdisk(codec: str, cpio_bytes: bytes) -> bytes:
+    if codec == "raw":
+        return cpio_bytes
+    if codec == "gzip":
+        return gzip.compress(cpio_bytes, compresslevel=9)
+    if codec == "lz4_legacy":
+        if shutil.which("lz4"):
+            proc = subprocess.run(["lz4", "-l", "-9", "-c"], input=cpio_bytes, capture_output=True, timeout=90)
+            if proc.returncode == 0 and proc.stdout:
+                return proc.stdout
+        raise RuntimeError("Tool `lz4` tidak tersedia di VPS untuk mengompres ulang ramdisk `lz4_legacy`.")
+    if codec == "lz4_frame":
+        if shutil.which("lz4"):
+            proc = subprocess.run(["lz4", "-9", "-c"], input=cpio_bytes, capture_output=True, timeout=90)
+            if proc.returncode == 0 and proc.stdout:
+                return proc.stdout
+        raise RuntimeError("Tool `lz4` tidak tersedia di VPS untuk mengompres ulang ramdisk `lz4`.")
+    raise RuntimeError(f"Format kompresi ramdisk `{codec}` belum didukung untuk repack.")
+
+
+def _unpatch_kernelpatch_arm64(kimg: bytes) -> tuple[bytes, bool, str]:
+    """Unpatch APatch / FolkPatch / Aster (KernelPatch KP1158) from an uncompressed ARM64 Image."""
+    if len(kimg) < 0x100 or kimg[56:60] != b"ARM\x64":
+        return kimg, False, ""
+    magic = b"KP1158\x00\x00"
+    pos = 0
+    while True:
+        off = kimg.find(magic, pos)
+        if off == -1:
+            return kimg, False, ""
+        if off + 232 <= len(kimg):
+            # preset_t: 64B setup_header_t + setup_preset_t
+            # setup.kimg_size @ +72, setup.kernel_size @ +88, setup.header_backup[8] @ +224
+            saved_kimg_size = struct.unpack_from("<q", kimg, off + 72)[0]
+            saved_kernel_size = struct.unpack_from("<q", kimg, off + 88)[0]
+            hdr_backup = kimg[off + 224 : off + 232]
+            kp_ver = kimg[off + 8 : off + 12]  # version_t: _, patch, minor, major
+            aligned_kimg = (saved_kimg_size + 4095) & ~4095
+            if 0x1000 <= saved_kimg_size <= off and aligned_kimg == off and hdr_backup != b"\x00" * 8:
+                out = bytearray(kimg[:saved_kimg_size])
+                out[0:8] = hdr_backup
+                cur_img_sz = struct.unpack_from("<Q", out, 16)[0]
+                if 0 < saved_kernel_size < cur_img_sz:
+                    struct.pack_into("<Q", out, 16, saved_kernel_size)
+                ver_str = f"{kp_ver[3]}.{kp_ver[2]}.{kp_ver[1]}"
+                return bytes(out), True, ver_str
+        pos = off + 1
+
+
+def clean_boot_image_bytes(raw: bytes, orig_filename: str = "boot.img") -> dict:
+    """Bersihkan boot.img / init_boot.img (termasuk .lz4 / .gz) dari patch root:
+    - APatch / FolkPatch / Aster (KernelPatch KP1158) pada kernel ARM64
+    - KernelSU / KSUN / YukiSU / AuroraSU / SukiSU LKM pada ramdisk CPIO (restore init.real -> init)
+    - Magisk pada ramdisk CPIO (restore .backup/init -> init, hapus .backup / overlay.d / rmlist)
+    - AVB footer (`AVBf`/`AVB0`) & boot header v4 signature_size
+    """
+    actions: list[str] = []
+    warnings: list[str] = []
+
+    if not raw or len(raw) < 64:
+        return {"ok": False, "error": "File terlalu kecil atau kosong."}
+
+    # 0. Auto-decompress outer .lz4 (Samsung) / .gz wrapper bila ada
+    if raw[:4] == b"\x04\x22\x4d\x18":
+        try:
+            with tempfile.TemporaryDirectory(prefix="clnlz4_") as td:
+                inp = os.path.join(td, "in.lz4")
+                outp = os.path.join(td, "out.img")
+                with open(inp, "wb") as f:
+                    f.write(raw)
+                decompress_lz4_frame_file(inp, outp)
+                with open(outp, "rb") as f:
+                    raw = f.read()
+        except Exception as e:
+            return {"ok": False, "error": f"Gagal mengekstrak file `.lz4`: {e}"}
+        actions.append("Ekstrak pembungkus `.lz4` Samsung → `.img` mentah")
+    elif raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except Exception as e:
+            return {"ok": False, "error": f"Gagal mengekstrak file `.gz`: {e}"}
+        actions.append("Ekstrak pembungkus `.gz` → `.img` mentah")
+
+    if len(raw) < 4096 or raw[:8] != b"ANDROID!":
+        return {"ok": False, "error": "Bukan file Android `boot.img` / `init_boot.img` yang valid (header `ANDROID!` tidak ditemukan)."}
+
+    orig_size = len(raw)
+    k_sz = struct.unpack_from("<I", raw, 8)[0]
+    hdr_ver = struct.unpack_from("<I", raw, 40)[0]
+    if hdr_ver >= 3:
+        page_sz = 4096
+        r_sz = struct.unpack_from("<I", raw, 12)[0]
+        s_sz = rec_sz = dtb_sz = 0
+        sig_sz = struct.unpack_from("<I", raw, 1580)[0] if hdr_ver >= 4 and len(raw) >= 1584 else 0
+    else:
+        r_sz = struct.unpack_from("<I", raw, 16)[0]
+        s_sz = struct.unpack_from("<I", raw, 24)[0]
+        page_sz = struct.unpack_from("<I", raw, 36)[0]
+        if page_sz not in (2048, 4096, 8192, 16384):
+            page_sz = 4096
+        rec_sz = struct.unpack_from("<I", raw, 1632)[0] if hdr_ver >= 1 and len(raw) >= 1660 else 0
+        dtb_sz = struct.unpack_from("<I", raw, 1648)[0] if hdr_ver == 2 and len(raw) >= 1660 else 0
+        sig_sz = 0
+
+    def _up(n: int) -> int:
+        return ((n + page_sz - 1) // page_sz) * page_sz if n else 0
+
+    k_off = page_sz
+    r_off = k_off + _up(k_sz)
+    tail_off = r_off + _up(r_sz)
+    payload_end = tail_off + _up(s_sz) + _up(rec_sz) + _up(dtb_sz)
+    if k_off + k_sz > len(raw) or r_off + r_sz > len(raw):
+        return {"ok": False, "error": "Header `boot.img` korup atau ukuran file terpotong."}
+
+    is_init_boot = (k_sz == 0 and r_sz > 0) or ("init_boot" in (orig_filename or "").lower())
+    k_bytes = raw[k_off : k_off + k_sz] if k_sz else b""
+    r_bytes = raw[r_off : r_off + r_sz] if r_sz else b""
+    extra_sections = raw[tail_off : min(len(raw), payload_end)] if payload_end > tail_off else b""
+
+    # 1. Kernel unpatch (APatch / FolkPatch / Aster KP1158) + deteksi Built-in KSU
+    k_changed = False
+    builtin_ksu_detected = False
+    if k_sz > 0:
+        k_codec = "raw"
+        k_plain = k_bytes
+        k_dtb_suffix = b""
+        if k_bytes[:2] == b"\x1f\x8b":
+            k_codec = "gzip"
+            try:
+                dobj = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                k_plain = dobj.decompress(k_bytes)
+                k_dtb_suffix = dobj.unused_data
+            except Exception:
+                k_plain = b""
+        elif k_bytes[:4] == b"\x02\x21\x4c\x18":
+            k_codec = "lz4_legacy"
+            try:
+                k_plain = decompress_lz4_legacy(k_bytes)
+            except Exception:
+                k_plain = b""
+
+        if k_plain:
+            new_k_plain, kp_unpatched, kp_ver = _unpatch_kernelpatch_arm64(k_plain)
+            if kp_unpatched:
+                if k_codec == "raw":
+                    k_bytes = new_k_plain
+                    k_changed = True
+                elif k_codec == "gzip":
+                    k_bytes = gzip.compress(new_k_plain, compresslevel=9) + k_dtb_suffix
+                    k_changed = True
+                elif k_codec == "lz4_legacy":
+                    if shutil.which("lz4"):
+                        proc = subprocess.run(["lz4", "-l", "-9", "-c"], input=new_k_plain, capture_output=True, timeout=120)
+                        if proc.returncode == 0 and proc.stdout:
+                            k_bytes = proc.stdout
+                            k_changed = True
+                        else:
+                            warnings.append("KernelPatch terdeteksi pada kernel `lz4_legacy`, tetapi gagal re-kompresi `lz4 -l`.")
+                    else:
+                        warnings.append("KernelPatch terdeteksi pada kernel `lz4_legacy`, tetapi binary `lz4` tidak tersedia di VPS.")
+                if k_changed:
+                    actions.append(f"Unpatch APatch / FolkPatch (KernelPatch v{kp_ver}) dari kernel Image")
+                    k_plain = new_k_plain
+
+            # Cek apakah kernel memakai KernelSU / FinaSU / AuroraSU Built-in (CONFIG_KSU=y)
+            ksu_markers = (b"ksu_handle_execveat", b"ksu_allowlist_init", b"kernelsu_init", b"ksu_supercalls_init")
+            if any(m in k_plain for m in ksu_markers):
+                builtin_ksu_detected = True
+                warnings.append(
+                    "Terdeteksi KernelSU / FinaSU / AuroraSU *Built-in* (`CONFIG_KSU=y`) yang tertanam di dalam binary kernel. "
+                    "Kernel built-in tidak dapat di-unpatch secara biner — untuk unroot total, flash `boot.img` stock bawaan ROM."
+                )
+
+    # 2. Ramdisk CPIO cleanup (KernelSU/AuroraSU/YukiSU/KSUN LKM + Magisk)
+    r_changed = False
+    if r_sz > 0:
+        rd_codec, rd_cpio = _decompress_ramdisk(r_bytes)
+        if rd_codec in ("raw", "gzip", "lz4_legacy", "lz4_frame") and rd_cpio[:6] in (b"070701", b"070702"):
+            entries, trailing_cpio = _parse_cpio_newc(rd_cpio)
+            by_name = {_norm_cpio_name(e["name"]): e for e in entries}
+
+            # 2a) KernelSU / KSUN / YukiSU / AuroraSU / SukiSU LKM
+            ksu_names = {
+                "kernelsu.ko", "ksuinit", "ksu_config", "ksu_imgpatch",
+                "init.ksu.rc", "init.kernelsu.rc",
+            }
+            has_init_real = "init.real" in by_name
+            has_ksu_files = any(
+                (nm in ksu_names or nm.startswith((".ksu", "ksu_", "yukisu", "aurorasu")))
+                for nm in by_name
+            )
+            init_entry = by_name.get("init")
+            init_has_ksu = bool(init_entry and (b"ksuinit" in init_entry["data"] or b"/kernelsu.ko" in init_entry["data"]))
+
+            # 2b) Magisk
+            has_magisk_backup = any(nm == ".backup" or nm.startswith(".backup/") for nm in by_name)
+            has_overlay_d = any(nm == "overlay.d" or nm.startswith("overlay.d/") for nm in by_name)
+            has_magisk_files = any(
+                nm in ("stub.xz", "init.magisk.rc", "magisk32", "magisk64", "magiskpolicy", "magiskinit")
+                or nm.startswith("sbin/.magisk")
+                for nm in by_name
+            )
+            init_has_magisk = bool(init_entry and (b"magiskinit" in init_entry["data"] or b"MAGISK" in init_entry["data"]))
+
+            if has_init_real or has_ksu_files or init_has_ksu or has_magisk_backup or has_overlay_d or has_magisk_files or init_has_magisk:
+                rm_set: set[str] = set()
+                restore_map: dict[str, dict] = {}
+
+                # Restore KSU LKM (init.real -> init)
+                if has_init_real:
+                    restored = dict(by_name["init.real"])
+                    restored["name"] = "init"
+                    restore_map["init"] = restored
+                    rm_set.add("init.real")
+                elif init_has_ksu:
+                    warnings.append("Terdeteksi `ksuinit` pada `/init` tetapi file backup `init.real` tidak ditemukan — `/init` tidak dihapus demi mencegah bootloop.")
+
+                if has_init_real or has_ksu_files:
+                    for nm in list(by_name.keys()):
+                        if nm in ksu_names or nm.startswith((".ksu", "ksu_", "yukisu", "aurorasu")):
+                            rm_set.add(nm)
+                    actions.append(
+                        "Hapus patch KernelSU / AuroraSU LKM di ramdisk"
+                        + (" (`init.real` dipulihkan → `init`)" if has_init_real else "")
+                    )
+
+                # Restore Magisk (.backup/* -> original + parse .backup/.rmlist)
+                if has_magisk_backup or has_overlay_d or has_magisk_files or init_has_magisk:
+                    rmlist_set: set[str] = set()
+                    rmlist_entry = by_name.get(".backup/.rmlist")
+                    if rmlist_entry and rmlist_entry["data"]:
+                        for item in rmlist_entry["data"].split(b"\x00"):
+                            iname = _norm_cpio_name(item.decode("utf-8", errors="ignore"))
+                            if iname:
+                                rmlist_set.add(iname)
+                                rm_set.add(iname)
+                    restored_magisk_init = False
+                    magisk_restored_any = False
+                    for nm, ent in by_name.items():
+                        if nm.startswith(".backup/"):
+                            rel = nm[len(".backup/") :]
+                            if rel and not rel.startswith(".") and rel not in (".magisk", ".rmlist", ".sha1"):
+                                r_ent = dict(ent)
+                                r_ent["name"] = rel
+                                if rel == "init" and "init" in restore_map:
+                                    # Double-patch guard: keep whichever backup is real stock init
+                                    b_is_ksu = b"ksuinit" in r_ent["data"] or b"/kernelsu.ko" in r_ent["data"]
+                                    cur_is_magisk = b"magiskinit" in restore_map["init"]["data"] or b"MAGISK" in restore_map["init"]["data"]
+                                    if (not b_is_ksu) or cur_is_magisk:
+                                        restore_map[rel] = r_ent
+                                        restored_magisk_init = True
+                                        magisk_restored_any = True
+                                else:
+                                    restore_map[rel] = r_ent
+                                    magisk_restored_any = True
+                                    if rel == "init":
+                                        restored_magisk_init = True
+                    if init_has_magisk and not restored_magisk_init and "init" not in restore_map and "init" not in rmlist_set:
+                        warnings.append("Terdeteksi `magiskinit` pada `/init` tetapi `.backup/init` tidak ada — `/init` tidak dihapus demi mencegah bootloop.")
+                    magisk_removed = False
+                    for nm in list(by_name.keys()):
+                        if (
+                            nm == ".backup"
+                            or nm.startswith(".backup/")
+                            or nm == "overlay.d"
+                            or nm.startswith("overlay.d/")
+                            or nm in ("stub.xz", "init.magisk.rc", "magisk32", "magisk64", "magiskpolicy", "magiskinit")
+                            or nm.startswith("sbin/.magisk")
+                        ):
+                            rm_set.add(nm)
+                            magisk_removed = True
+                    if magisk_removed or magisk_restored_any or rmlist_set:
+                        detail = ""
+                        if restored_magisk_init:
+                            detail = " (`.backup/init` dipulihkan → `init`)"
+                        elif "init" in rmlist_set:
+                            detail = " (`init` tambahan Magisk dihapus via `.rmlist`)"
+                        actions.append("Hapus patch Magisk di ramdisk" + detail)
+
+                if rm_set or restore_map:
+                    # Rebuild entries preserving order (restore_map takes precedence over rm_set)
+                    new_entries: list[dict] = []
+                    replaced_keys: set[str] = set()
+                    for e in entries:
+                        nm = _norm_cpio_name(e["name"])
+                        if nm in restore_map:
+                            new_entries.append(restore_map[nm])
+                            replaced_keys.add(nm)
+                        elif nm in rm_set:
+                            continue
+                        else:
+                            new_entries.append(e)
+                    for k_nm, r_ent in restore_map.items():
+                        if k_nm not in replaced_keys:
+                            new_entries.append(r_ent)
+
+                    new_cpio = _build_cpio_newc(new_entries, trailing_cpio)
+                    r_bytes = _recompress_ramdisk(rd_codec, new_cpio)
+                    r_changed = True
+        elif rd_codec == "unknown":
+            warnings.append("Format kompresi ramdisk tidak dikenali (bukan gzip/lz4/raw CPIO); isi ramdisk dipertahankan utuh.")
+
+    # 3. AVB footer & boot signature v4 stripping
+    trailing_bytes = raw[payload_end:] if len(raw) > payload_end else b""
+    has_avb_tail = bool(trailing_bytes and (b"AVBf" in trailing_bytes[-128:] or b"AVB0" in trailing_bytes))
+    has_v4_sig = hdr_ver >= 4 and sig_sz > 0
+    avb_stripped = False
+    if has_avb_tail or has_v4_sig:
+        avb_stripped = True
+        parts = []
+        if has_avb_tail:
+            parts.append("AVB footer (`AVBf`/`AVB0`)")
+        if has_v4_sig:
+            parts.append(f"boot signature v4 ({sig_sz} B)")
+        actions.append("Hapus " + " & ".join(parts))
+
+    # 4. Repack header & sections cleanly
+    hdr = bytearray(raw[:page_sz])
+    new_k_sz = len(k_bytes)
+    new_r_sz = len(r_bytes)
+    struct.pack_into("<I", hdr, 8, new_k_sz)
+    if hdr_ver >= 3:
+        struct.pack_into("<I", hdr, 12, new_r_sz)
+        if hdr_ver >= 4 and len(hdr) >= 1584:
+            struct.pack_into("<I", hdr, 1580, 0)  # signature_size = 0
+    else:
+        struct.pack_into("<I", hdr, 16, new_r_sz)
+        # Recompute SHA-1 id for v0-v2 boot headers (offset 576..608)
+        sha = hashlib.sha1()
+        sha.update(k_bytes)
+        sha.update(struct.pack("<I", new_k_sz))
+        sha.update(r_bytes)
+        sha.update(struct.pack("<I", new_r_sz))
+        s_slice = extra_sections[:s_sz] if s_sz else b""
+        sha.update(s_slice)
+        sha.update(struct.pack("<I", s_sz))
+        if hdr_ver >= 1 and rec_sz:
+            rec_off_rel = _up(s_sz)
+            sha.update(extra_sections[rec_off_rel : rec_off_rel + rec_sz])
+            sha.update(struct.pack("<I", rec_sz))
+        if hdr_ver == 2 and dtb_sz:
+            dtb_off_rel = _up(s_sz) + _up(rec_sz)
+            sha.update(extra_sections[dtb_off_rel : dtb_off_rel + dtb_sz])
+            sha.update(struct.pack("<I", dtb_sz))
+        hdr[576:596] = sha.digest()
+        hdr[596:608] = b"\x00" * 12
+
+    k_pad = b"\x00" * (_up(new_k_sz) - new_k_sz)
+    r_pad = b"\x00" * (_up(new_r_sz) - new_r_sz)
+    out_bytes = bytes(hdr) + k_bytes + k_pad + r_bytes + r_pad + extra_sections
+
+    ver_res = inspect_boot_bytes(out_bytes) if new_k_sz > 0 else {}
+    already_clean = (not actions) and (not warnings) and (not builtin_ksu_detected)
+
+    return {
+        "ok": True,
+        "data": out_bytes,
+        "is_init_boot": is_init_boot,
+        "hdr_ver": hdr_ver,
+        "orig_size": orig_size,
+        "new_size": len(out_bytes),
+        "actions": actions,
+        "warnings": warnings,
+        "already_clean": already_clean,
+        "builtin_ksu": builtin_ksu_detected,
+        "banner": ver_res.get("banner", ""),
+    }
+
 
 
