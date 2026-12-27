@@ -1,4 +1,4 @@
-name: AuroraX GKI FinaSU Built-in Builder (5.10-6.12)
+name: AuroraX GKI SU Built-in Builder (5.10-6.12)
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ on:
           - android15-6.6-lts
           - android16-6.12-lts
       su_variant:
-        description: "Built-in SU variant (finasu / bakasu / kowsu)"
+        description: "Built-in SU variant (finasu / bakasu / kowsu / yukisu)"
         required: true
         default: "finasu"
         type: choice
@@ -25,6 +25,7 @@ on:
           - finasu
           - bakasu
           - kowsu
+          - yukisu
       brand:
         description: "Custom uname brand"
         required: true
@@ -136,6 +137,62 @@ jobs:
           elif [ "$SU_VARIANT" = "kowsu" ]; then
             echo "Integrating pinned KowSU (KOWX712/KernelSU)..."
             curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KOWX712/KernelSU/17e851f110297141fba4813b47ee5f129d5c199f/kernel/setup.sh" | bash -s 17e851f110297141fba4813b47ee5f129d5c199f
+          elif [ "$SU_VARIANT" = "yukisu" ]; then
+            echo "Integrating pinned YukiSU v1.9.0 (Rouyashiki/YukiSU) as Built-in..."
+            git clone --filter=blob:none https://github.com/Rouyashiki/YukiSU KernelSU
+            git -C KernelSU checkout a66faee724c6ff2d79757cb1cc8030fdf71a30f8
+            ln -sf ../KernelSU/kernel drivers/kernelsu
+            grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+            grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+            python3 - << 'PYEOF'
+          from pathlib import Path
+
+          # 1. Kconfig: allow CONFIG_KSU=y (upstream enforces `depends on m` for LKM-only)
+          kc = Path("KernelSU/kernel/Kconfig")
+          s = kc.read_text()
+          assert "\t  depends on m\n\t  default m\n" in s, "YukiSU Kconfig anchor not found"
+          s = s.replace("\t  depends on m\n\t  default m\n", "\t  default y\n", 1)
+          kc.write_text(s)
+
+          # 2. core/init.c: guard LKM-only stackprotector & kobject_del(THIS_MODULE) with #ifdef MODULE
+          ic = Path("KernelSU/kernel/core/init.c")
+          s = ic.read_text()
+          old_sp = "#if defined(CONFIG_STACKPROTECTOR) && !defined(CONFIG_STACKPROTECTOR_PER_TASK)"
+          new_sp = "#if defined(MODULE) && defined(CONFIG_STACKPROTECTOR) && !defined(CONFIG_STACKPROTECTOR_PER_TASK)"
+          assert old_sp in s, "YukiSU init.c stackprotector anchor not found"
+          s = s.replace(old_sp, new_sp, 1)
+          old_kd = "#ifndef CONFIG_KSU_DEBUG\n\tkobject_del(&THIS_MODULE->mkobj.kobj);\n#endif // #ifndef CONFIG_KSU_DEBUG"
+          new_kd = "#if defined(MODULE) && !defined(CONFIG_KSU_DEBUG)\n\tkobject_del(&THIS_MODULE->mkobj.kobj);\n#endif // #if defined(MODULE) && !defined(CONFIG_KSU_DEBUG)"
+          assert old_kd in s, "YukiSU init.c kobject_del anchor not found"
+          s = s.replace(old_kd, new_kd, 1)
+          ic.write_text(s)
+
+          # 3. supercall/dispatch.c: only report LKM/SAFE_UNLOAD/BUNDLED flags when built as MODULE
+          dc = Path("KernelSU/kernel/supercall/dispatch.c")
+          s = dc.read_text()
+          old_fl = (
+              "\tcmd.flags |= KSU_GET_INFO_FLAG_LKM;\n"
+              "#ifdef CONFIG_MODULE_UNLOAD\n"
+              "\tcmd.flags |= KSU_GET_INFO_FLAG_SAFE_UNLOAD;\n"
+              "#endif\n"
+              "\tif (ksu_bundled)\n"
+              "\t\tcmd.flags |= KSU_GET_INFO_FLAG_BUNDLED;"
+          )
+          new_fl = "#ifdef MODULE\n" + old_fl + "\n#endif"
+          assert old_fl in s, "YukiSU dispatch.c LKM flags anchor not found"
+          s = s.replace(old_fl, new_fl, 1)
+          dc.write_text(s)
+
+          # 4. Kbuild: fix in-tree O=out include path so $(srctree)/$(src) does not double `..`
+          kb = Path("KernelSU/kernel/Kbuild")
+          s = kb.read_text()
+          old_kd_dir = "ifeq ($(filter /%,$(src)),)\nKSU_KERNEL_DIR := $(srctree)/$(src)\nelse\nKSU_KERNEL_DIR := $(src)\nendif"
+          new_kd_dir = "KSU_KERNEL_DIR := $(MDIR)"
+          assert old_kd_dir in s, "YukiSU Kbuild KSU_KERNEL_DIR anchor not found"
+          s = s.replace(old_kd_dir, new_kd_dir, 1)
+          kb.write_text(s)
+          print("[YukiSU] Built-in patches applied successfully.")
+          PYEOF
           else
             echo "Integrating pinned FinaSU (LyraVoid/FinaSU)..."
             curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/LyraVoid/FinaSU/c69752e8249f80507f6a87b10204f2fcdf023e03/kernel/setup.sh" | bash -s c69752e8249f80507f6a87b10204f2fcdf023e03
@@ -183,10 +240,15 @@ jobs:
             scripts/config --file out/.config \
               -e KSU_HOOK_TRACEPOINT \
               -e KSU_DYNAMIC_MANAGER
+          elif [ "$SU_VARIANT" = "yukisu" ]; then
+            scripts/config --file out/.config \
+              -e KRETPROBES \
+              -e KSU_SUPERKEY
           fi
 
           make -j$(nproc) $MAKE_ARGS olddefconfig
-          grep -E "^CONFIG_(KSU|KPROBES|OVERLAY_FS|LOCALVERSION|LTO_CLANG)" out/.config || true
+          grep -E "^CONFIG_(KSU|KPROBES|KRETPROBES|OVERLAY_FS|LOCALVERSION|LTO_CLANG)" out/.config || true
+          grep -qx "CONFIG_KSU=y" out/.config || { echo "GAGAL: CONFIG_KSU=y tidak aktif setelah olddefconfig!"; exit 1; }
           make -j$(nproc) $MAKE_ARGS Image
           ccache -s || true
           test -f out/arch/arm64/boot/Image
@@ -209,6 +271,7 @@ jobs:
           SU_LABEL="FinaSU"
           [ "$SU_VARIANT" = "bakasu" ] && SU_LABEL="BakaSU"
           [ "$SU_VARIANT" = "kowsu" ] && SU_LABEL="KowSU"
+          [ "$SU_VARIANT" = "yukisu" ] && SU_LABEL="YukiSU"
           mkdir -p AnyKernel3
           (cd AnyKernel3 && git init -q && git remote add origin https://github.com/osm0sis/AnyKernel3.git && git fetch --depth=1 origin 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1 && git checkout -q FETCH_HEAD)
           cp kernel/out/arch/arm64/boot/Image AnyKernel3/Image
@@ -380,6 +443,7 @@ jobs:
         if: failure()
         env:
           GKI_BRANCH: ${{ github.event.inputs.gki_branch }}
+          SU_VARIANT: ${{ github.event.inputs.su_variant }}
           BRAND: ${{ github.event.inputs.brand }}
           CHAT_ID: ${{ github.event.inputs.chat_id }}
           ORDER_ID: ${{ github.event.inputs.order_id }}
@@ -389,15 +453,19 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
+          SU_LABEL="FinaSU"
+          [ "$SU_VARIANT" = "bakasu" ] && SU_LABEL="BakaSU"
+          [ "$SU_VARIANT" = "kowsu" ] && SU_LABEL="KowSU"
+          [ "$SU_VARIANT" = "yukisu" ] && SU_LABEL="YukiSU"
           if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            UMSG=$(printf '❌ Build GKI FinaSU Order #%s GAGAL. Silakan hubungi admin untuk pengecekan / refund saldo.' "$ORDER_ID")
+            UMSG=$(printf '❌ Build GKI %s Order #%s GAGAL. Silakan hubungi admin untuk pengecekan / refund saldo.' "$SU_LABEL" "$ORDER_ID")
             curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
               -d "chat_id=${CHAT_ID}" \
               --data-urlencode "text=$UMSG" >/dev/null
           fi
           if [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            AMSG=$(printf '❌ GKI FinaSU GAGAL Order #%s (%s | %s).\nChat ID: %s\nLog: %s/%s/actions/runs/%s' \
-              "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$CHAT_ID" \
+            AMSG=$(printf '❌ GKI %s GAGAL Order #%s (%s | %s).\nChat ID: %s\nLog: %s/%s/actions/runs/%s' \
+              "$SU_LABEL" "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$CHAT_ID" \
               "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
             KB=$(printf '{"inline_keyboard":[[{"text":"💸 Refund Otomatis ke Wallet User","callback_data":"refund:gki:%s"}]]}' "$ORDER_ID")
             curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
