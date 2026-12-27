@@ -172,6 +172,7 @@ from aurorax.images import (  # noqa: E402
     patch_anykernel_tcp_zip,
     build_tcp_module_zip_bytes,
     rebrand_boot_image_bytes,
+    clean_boot_image_bytes,
 )
 from aurorax import digiflazz as digi  # noqa: E402
 
@@ -1274,6 +1275,7 @@ def build_main_menu(page: int = 0):
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - {fmt_coin(PRICE_EXTRACT)}", callback_data="tool:extract"))
     kb.add(InlineKeyboardButton("🌐 Modifikasi TCP Congestion (AnyKernel / Recompile)", callback_data="tool:tcptweak"))
     kb.add(InlineKeyboardButton("🏷️ Rebrand boot.img In-Place (Gratis)", callback_data="tool:rebrandboot"))
+    kb.add(InlineKeyboardButton("🧹 Create Clean boot.img (Unroot / Unpatch — Gratis)", callback_data="tool:cleanboot"))
     kb.row(
         InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
         InlineKeyboardButton("👤 Profil & Referral", callback_data="tool:profile"),
@@ -1487,6 +1489,7 @@ def register_bot_commands():
             BotCommand("totar", "📲 Bungkus .img → .tar Siap Odin (Gratis)"),
             BotCommand("tcptweak", "🌐 Modifikasi TCP Congestion (BBR/Westwood/dll)"),
             BotCommand("rebrandboot", "🏷️ Rebrand nama kernel di boot.img (tanpa recompile)"),
+            BotCommand("cleanboot", "🧹 Create Clean boot.img / init_boot.img (Unroot Gratis)"),
             BotCommand("cekboot", "🔍 Cek boot.img / AnyKernel3 (Gratis)"),
             BotCommand("cekstack", "🩺 Cek Konflik Modul Root (Gratis)"),
             BotCommand("paysupport", "🛟 Bantuan Pembayaran & Refund"),
@@ -4512,6 +4515,38 @@ def cb_rebrand_brand(c):
         )
 
 
+def ask_clean_boot(chat_id: int, msg_id: int = None):
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+    text = (
+        "🧹 *Create Clean `boot.img` / `init_boot.img` (Unroot / Unpatch — Gratis)*\n\n"
+        "Bot akan membersihkan file `boot.img` atau `init_boot.img` yang sudah dipatch root agar kembali bersih siap flash unroot:\n"
+        "• *Magisk:* memulihkan `.backup/init` → `init`, menghapus `.backup`, `overlay.d`, dan file sisa Magisk.\n"
+        "• *KernelSU / KSUN / YukiSU / AuroraSU LKM:* memulihkan `init.real` → `init`, menghapus `kernelsu.ko` & `ksuinit`.\n"
+        "• *APatch / FolkPatch / Aster (`KP1158`):* unpatch kernel ARM64 ke `Image` stock asli (setara `kptools -u`).\n"
+        "• *AVB & Header:* menghapus AVB footer (`AVBf`/`AVB0`), boot signature v4, dan menghitung ulang header/SHA-1.\n"
+        "• Mendukung `.img`, `.img.lz4` (Samsung), dan `.img.gz` (Header v0–v4, maks `135 MB`).\n\n"
+        "📤 Sekarang kirim file `boot.img` / `init_boot.img` Anda sebagai *Document/File* ke chat ini."
+    )
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="Markdown", reply_markup=kb)
+    else:
+        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=kb)
+
+
+@bot.message_handler(commands=["cleanboot"])
+def cmd_cleanboot(msg):
+    user_state[msg.from_user.id] = {"step": "wait_clean_boot"}
+    ask_clean_boot(msg.chat.id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "tool:cleanboot")
+def cb_tool_cleanboot(c):
+    user_state[c.from_user.id] = {"step": "wait_clean_boot"}
+    bot.answer_callback_query(c.id)
+    ask_clean_boot(c.message.chat.id, c.message.message_id)
+
+
 @bot.callback_query_handler(func=lambda c: c.data.startswith("gkibr:"))
 def cb_gkibr(c):
     br = c.data.split(":", 1)[1]
@@ -5350,6 +5385,89 @@ def handle_document(msg):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
         threading.Thread(target=_do_rebrand_boot, daemon=True).start()
+        return
+
+    if st and st.get("step") == "wait_clean_boot":
+        if not fname.endswith((".img", ".win", ".lz4", ".gz")):
+            return bot.reply_to(
+                msg,
+                "Kirim file `boot.img` / `init_boot.img` (boleh `.img`, `.img.lz4`, atau `.img.gz`) sebagai *Document/File*.",
+                parse_mode="Markdown",
+            )
+        if doc.file_size and doc.file_size > 135 * 1024 * 1024:
+            return bot.reply_to(msg, "File terlalu besar (> 135 MB).", parse_mode="Markdown")
+        wait_m = bot.reply_to(
+            msg,
+            "🧹 Memeriksa & membersihkan patch root + AVB footer dari image Anda...",
+            parse_mode="Markdown",
+        )
+
+        def _do_clean_boot():
+            tmp_dir = tempfile.mkdtemp(prefix="cleanboot_")
+            try:
+                if doc.file_size and doc.file_size > 19 * 1024 * 1024:
+                    raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=136 * 1024 * 1024)
+                else:
+                    fi = bot.get_file(doc.file_id)
+                    raw = bot.download_file(fi.file_path)
+                res = clean_boot_image_bytes(raw, orig_filename=doc.file_name or fname)
+                del raw
+                if not res.get("ok"):
+                    safe_e = str(res.get("error") or "Gagal membersihkan image").replace("`", "'")
+                    return bot.edit_message_text(f"❌ Gagal Create Clean IMG: {safe_e}", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+                base_slot = "init_boot" if res.get("is_init_boot") else "boot"
+                out_name = f"{base_slot}_clean.img"
+                out_path = os.path.join(tmp_dir, out_name)
+                with open(out_path, "wb") as f:
+                    f.write(res["data"])
+                fsize = len(res["data"])
+                acts = res.get("actions") or []
+                warns = res.get("warnings") or []
+                act_lines = "\n".join(f"• {a}" for a in acts) if acts else "• Image sudah bersih (tidak ditemukan patch root/AVB)."
+                warn_block = ("\n\n⚠️ *Catatan / Peringatan:*\n" + "\n".join(f"• {w}" for w in warns)) if warns else ""
+                safe_banner = (res.get("banner") or "").replace("`", "'")[:90]
+                banner_line = f"\n• Kernel: `{safe_banner}`" if safe_banner else ""
+                status_hdr = (
+                    "ℹ️ *Image Sudah Bersih — Tetap Dikirim Ulang*"
+                    if res.get("already_clean")
+                    else "✅ *Clean IMG Berhasil Dibuat!*"
+                )
+                cap = (
+                    f"{status_hdr}\n"
+                    f"• Target: `{base_slot}.img` (Header v{res['hdr_ver']})\n"
+                    f"• Ukuran: `{res['orig_size']/1024/1024:.2f} MB` → `{fsize/1024/1024:.2f} MB`{banner_line}\n\n"
+                    f"🧹 *Tindakan Pembersihan:*\n{act_lines}{warn_block}\n\n"
+                    "🛡️ *Cara Uji & Flash Aman:*\n"
+                    + (
+                        f"1. `fastboot flash init_boot {out_name}`\n"
+                        if base_slot == "init_boot"
+                        else f"1. Uji sementara: `fastboot boot {out_name}`\n2. Jika normal: `fastboot flash boot {out_name}`\n"
+                    )
+                    + "💡 Mau dibungkus ke `.tar` Samsung Odin? Kirim file ini ke `/totar`."
+                )
+                if len(cap) > 1000:
+                    cap = cap[:997] + "..."
+                if fsize > 49 * 1024 * 1024:
+                    send_large_via_telethon(msg.chat.id, out_path, cap)
+                else:
+                    try:
+                        with open(out_path, "rb") as f:
+                            bot.send_document(msg.chat.id, f, caption=cap, parse_mode="Markdown", visible_file_name=out_name)
+                    except Exception:
+                        with open(out_path, "rb") as f:
+                            bot.send_document(msg.chat.id, f, caption=cap.replace("*", "").replace("`", ""), visible_file_name=out_name)
+                user_state.pop(uid, None)
+                try:
+                    bot.delete_message(wait_m.chat.id, wait_m.message_id)
+                except Exception:
+                    pass
+            except Exception as e:
+                safe_e = str(e).replace("`", "'")[:180]
+                bot.edit_message_text(f"❌ Error Create Clean IMG: `{safe_e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        threading.Thread(target=_do_clean_boot, daemon=True).start()
         return
 
     if not (st and st.get("step") == "wait_boot_scan") and not fname.endswith((".img", ".win", ".zip")):
