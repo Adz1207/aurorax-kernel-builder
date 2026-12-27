@@ -1269,7 +1269,7 @@ def build_main_menu(page: int = 0):
     kb.add(InlineKeyboardButton("➕ Request Device Lain (Ketik Codename)", callback_data="dev:request"))
     kb.add(InlineKeyboardButton("🛒 Toko Digital (Game, Pulsa, PLN, E-Wallet)", callback_data="tool:digi"))
     kb.add(InlineKeyboardButton("🎟️ Beli Voucher Masa Aktif Aurora Module", callback_data="tool:voucher"))
-    kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU/YukiSU) - {fmt_coin(PRICE_AURORA)}", callback_data="tool:gkifinasu"))
+    kb.add(InlineKeyboardButton(f"🔥 GKI Built-in (FinaSU/BakaSU/KowSU/AuroraSU) - {fmt_coin(PRICE_AURORA)}", callback_data="tool:gkifinasu"))
     kb.add(InlineKeyboardButton(f"🧩 Smali Patcher (services.jar) - {fmt_coin(PRICE_SMALI)}", callback_data="tool:smali"))
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - {fmt_coin(PRICE_EXTRACT)}", callback_data="tool:extract"))
     kb.add(InlineKeyboardButton("🌐 Modifikasi TCP Congestion (AnyKernel / Recompile)", callback_data="tool:tcptweak"))
@@ -1480,7 +1480,7 @@ def register_bot_commands():
             BotCommand("toko", "🛒 Toko Digital (Game, Pulsa, PLN, E-Wallet)"),
             BotCommand("voucher", "🎟️ Beli Voucher Masa Aktif Aurora Module"),
             BotCommand("klaim", "🔑 Klaim Akses AuroraX Installer (Member)"),
-            BotCommand("finasu", "🔥 GKI Built-in (FinaSU/BakaSU/KowSU/YukiSU)"),
+            BotCommand("finasu", "🔥 GKI Built-in (FinaSU/BakaSU/KowSU/AuroraSU)"),
             BotCommand("smali", "🧩 Smali Patcher + Auto-Deodex"),
             BotCommand("extract", "📦 Extract Partisi ROM"),
             BotCommand("lz4", "🗜️ Extract .lz4 → .img Samsung (Gratis)"),
@@ -4410,7 +4410,7 @@ def finalize_gki_finasu_order(
         )
 
 
-@bot.message_handler(commands=["finasu", "bakasu", "kowsu", "yukisu"])
+@bot.message_handler(commands=["finasu", "bakasu", "kowsu", "aurorasu"])
 def cmd_finasu(msg):
     cmd = (msg.text or "").split()[0].lstrip("/").split("@")[0].lower()
     if cmd in GKI_SU_LABELS:

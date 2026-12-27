@@ -468,10 +468,10 @@ def analyze_root_stack(text: str) -> str:
     issues = []
     tips = []
 
-    managers = [m for m in ("magisk", "kernelsu", "ksun", "bakasu", "finasu", "kowsu", "yukisu", "sukisu", "apatch", "folkpatch", "aster") if m in s]
+    managers = [m for m in ("magisk", "kernelsu", "ksun", "bakasu", "finasu", "kowsu", "aurorasu", "aurora manager", "yukisu", "sukisu", "apatch", "folkpatch", "aster") if m in s]
     norm_mgrs = set()
     for m in managers:
-        if m in ("kernelsu", "ksun", "bakasu", "finasu", "kowsu", "yukisu", "sukisu"):
+        if m in ("kernelsu", "ksun", "bakasu", "finasu", "kowsu", "aurorasu", "aurora manager", "yukisu", "sukisu"):
             norm_mgrs.add("KernelSU/FinaSU")
         elif m in ("apatch", "folkpatch", "aster"):
             norm_mgrs.add("APatch/FolkPatch/Aster")

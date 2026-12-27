@@ -111,9 +111,9 @@ GKI_SU_VARIANTS = [
     ("finasu", "🔥 FinaSU Built-in"),
     ("bakasu", "🐾 BakaSU Built-in (ex-ReSukiSU)"),
     ("kowsu", "⚡ KowSU Built-in"),
-    ("yukisu", "❄️ YukiSU Built-in (v1.9.0)"),
+    ("aurorasu", "❄️ AuroraSU Built-in (Aurora Manager)"),
 ]
-GKI_SU_LABELS = {"finasu": "FinaSU", "bakasu": "BakaSU", "kowsu": "KowSU", "yukisu": "YukiSU"}
+GKI_SU_LABELS = {"finasu": "FinaSU", "bakasu": "BakaSU", "kowsu": "KowSU", "aurorasu": "AuroraSU"}
 TCP_CONG_ALGOS = [
     ("bbr", "🚀 BBR (⭐ Rekomendasi — 4G/5G & Gaming)", "CONFIG_TCP_CONG_BBR"),
     ("westwood", "📶 Westwood (Stabil di Sinyal Naik-Turun)", "CONFIG_TCP_CONG_WESTWOOD"),

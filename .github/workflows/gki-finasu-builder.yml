@@ -17,7 +17,7 @@ on:
           - android15-6.6-lts
           - android16-6.12-lts
       su_variant:
-        description: "Built-in SU variant (finasu / bakasu / kowsu / yukisu)"
+        description: "Built-in SU variant (finasu / bakasu / kowsu / aurorasu)"
         required: true
         default: "finasu"
         type: choice
@@ -25,7 +25,7 @@ on:
           - finasu
           - bakasu
           - kowsu
-          - yukisu
+          - aurorasu
       brand:
         description: "Custom uname brand"
         required: true
@@ -125,6 +125,9 @@ jobs:
         env:
           GKI_BRANCH: ${{ github.event.inputs.gki_branch }}
           SU_VARIANT: ${{ github.event.inputs.su_variant }}
+          AURORA_MANAGER_SIGN_SIZE: ${{ vars.AURORA_MANAGER_SIGN_SIZE }}
+          AURORA_MANAGER_SIGN_HASH: ${{ vars.AURORA_MANAGER_SIGN_HASH }}
+          AURORA_MANAGER_PKG: ${{ vars.AURORA_MANAGER_PACKAGE || 'com.aurora.manager' }}
         run: |
           set -euo pipefail
           git clone --depth=1 --branch "$GKI_BRANCH" https://android.googlesource.com/kernel/common kernel
@@ -137,20 +140,22 @@ jobs:
           elif [ "$SU_VARIANT" = "kowsu" ]; then
             echo "Integrating pinned KowSU (KOWX712/KernelSU)..."
             curl -fLSs --retry 3 --retry-all-errors "https://raw.githubusercontent.com/KOWX712/KernelSU/17e851f110297141fba4813b47ee5f129d5c199f/kernel/setup.sh" | bash -s 17e851f110297141fba4813b47ee5f129d5c199f
-          elif [ "$SU_VARIANT" = "yukisu" ]; then
-            echo "Integrating pinned YukiSU v1.9.0 (Rouyashiki/YukiSU) as Built-in..."
+          elif [ "$SU_VARIANT" = "aurorasu" ] || [ "$SU_VARIANT" = "yukisu" ]; then
+            echo "Integrating pinned AuroraSU Built-in (v1.9.0)..."
             git clone --filter=blob:none https://github.com/Rouyashiki/YukiSU KernelSU
             git -C KernelSU checkout a66faee724c6ff2d79757cb1cc8030fdf71a30f8
             ln -sf ../KernelSU/kernel drivers/kernelsu
             grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
             grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
             python3 - << 'PYEOF'
+          import os
+          import re
           from pathlib import Path
 
           # 1. Kconfig: allow CONFIG_KSU=y (upstream enforces `depends on m` for LKM-only)
           kc = Path("KernelSU/kernel/Kconfig")
           s = kc.read_text()
-          assert "\t  depends on m\n\t  default m\n" in s, "YukiSU Kconfig anchor not found"
+          assert "\t  depends on m\n\t  default m\n" in s, "Kconfig anchor not found"
           s = s.replace("\t  depends on m\n\t  default m\n", "\t  default y\n", 1)
           kc.write_text(s)
 
@@ -159,11 +164,11 @@ jobs:
           s = ic.read_text()
           old_sp = "#if defined(CONFIG_STACKPROTECTOR) && !defined(CONFIG_STACKPROTECTOR_PER_TASK)"
           new_sp = "#if defined(MODULE) && defined(CONFIG_STACKPROTECTOR) && !defined(CONFIG_STACKPROTECTOR_PER_TASK)"
-          assert old_sp in s, "YukiSU init.c stackprotector anchor not found"
+          assert old_sp in s, "init.c stackprotector anchor not found"
           s = s.replace(old_sp, new_sp, 1)
           old_kd = "#ifndef CONFIG_KSU_DEBUG\n\tkobject_del(&THIS_MODULE->mkobj.kobj);\n#endif // #ifndef CONFIG_KSU_DEBUG"
           new_kd = "#if defined(MODULE) && !defined(CONFIG_KSU_DEBUG)\n\tkobject_del(&THIS_MODULE->mkobj.kobj);\n#endif // #if defined(MODULE) && !defined(CONFIG_KSU_DEBUG)"
-          assert old_kd in s, "YukiSU init.c kobject_del anchor not found"
+          assert old_kd in s, "init.c kobject_del anchor not found"
           s = s.replace(old_kd, new_kd, 1)
           ic.write_text(s)
 
@@ -179,19 +184,69 @@ jobs:
               "\t\tcmd.flags |= KSU_GET_INFO_FLAG_BUNDLED;"
           )
           new_fl = "#ifdef MODULE\n" + old_fl + "\n#endif"
-          assert old_fl in s, "YukiSU dispatch.c LKM flags anchor not found"
+          assert old_fl in s, "dispatch.c LKM flags anchor not found"
           s = s.replace(old_fl, new_fl, 1)
           dc.write_text(s)
 
-          # 4. Kbuild: fix in-tree O=out include path so $(srctree)/$(src) does not double `..`
+          # 4. Kbuild: fix in-tree O=out include path & rebrand kernel version suffix to @AuroraSU
           kb = Path("KernelSU/kernel/Kbuild")
           s = kb.read_text()
           old_kd_dir = "ifeq ($(filter /%,$(src)),)\nKSU_KERNEL_DIR := $(srctree)/$(src)\nelse\nKSU_KERNEL_DIR := $(src)\nendif"
           new_kd_dir = "KSU_KERNEL_DIR := $(MDIR)"
-          assert old_kd_dir in s, "YukiSU Kbuild KSU_KERNEL_DIR anchor not found"
+          assert old_kd_dir in s, "Kbuild KSU_KERNEL_DIR anchor not found"
           s = s.replace(old_kd_dir, new_kd_dir, 1)
+          assert "REPO_NAME := YukiSU\n" in s, "Kbuild REPO_NAME anchor not found"
+          s = s.replace("REPO_NAME := YukiSU\n", "REPO_NAME := AuroraSU\n", 1)
+
+          # 5. If Aurora Manager signing cert vars are configured, bind kernel trust to Aurora Manager (com.aurora.manager)
+          sign_size = os.environ.get("AURORA_MANAGER_SIGN_SIZE", "").strip()
+          sign_hash = os.environ.get("AURORA_MANAGER_SIGN_HASH", "").strip().lower()
+          mgr_pkg = os.environ.get("AURORA_MANAGER_PKG", "com.aurora.manager").strip() or "com.aurora.manager"
+          if sign_size and sign_hash:
+              assert re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)", sign_size), f"Invalid AURORA_MANAGER_SIGN_SIZE: {sign_size}"
+              assert re.fullmatch(r"[0-9a-f]{64}", sign_hash), f"Invalid AURORA_MANAGER_SIGN_HASH: {sign_hash}"
+              ms = Path("KernelSU/kernel/manager/manager_sign.h")
+              ms_text = ms.read_text()
+              old_exp = (
+                  "#define EXPECTED_SIZE 0x2c6\n"
+                  "#define EXPECTED_HASH                                                          \\\n"
+                  '\t"45bd30fe301b6a6ff798e0ae930606d5f443c16f078a95ec9d82d326498ed1c3"\n'
+                  "\n"
+                  "#define LEGACY_SIZE 0x29c\n"
+                  "#define LEGACY_HASH                                                            \\\n"
+                  '\t"39559b380d4c0191eed81b7eba61533b6a2f247bc55bceba4259e983673f58b7"'
+              )
+              new_exp = (
+                  f"#define EXPECTED_SIZE {sign_size}\n"
+                  f'#define EXPECTED_HASH "{sign_hash}"\n'
+                  "\n"
+                  f"#define LEGACY_SIZE {sign_size}\n"
+                  f'#define LEGACY_HASH "{sign_hash}"'
+              )
+              assert old_exp in ms_text, "manager_sign.h anchor not found"
+              ms.write_text(ms_text.replace(old_exp, new_exp, 1))
+
+              asgn = Path("KernelSU/kernel/manager/apk_sign.c")
+              asgn_text = asgn.read_text()
+              asgn_text = asgn_text.replace(
+                  '{EXPECTED_SIZE, EXPECTED_HASH, APK_SIGN_FLAG_TRUSTED, "YukiSU"}',
+                  '{EXPECTED_SIZE, EXPECTED_HASH, APK_SIGN_FLAG_TRUSTED, "Aurora Manager"}',
+                  1,
+              )
+              asgn_text = asgn_text.replace(
+                  '{LEGACY_SIZE, LEGACY_HASH, APK_SIGN_FLAG_TRUSTED, "YukiSU (legacy)"}',
+                  '{LEGACY_SIZE, LEGACY_HASH, APK_SIGN_FLAG_TRUSTED, "Aurora Manager"}',
+                  1,
+              )
+              asgn.write_text(asgn_text)
+
+              s += f'\nccflags-y += -DKSU_MANAGER_PACKAGE=\\"{mgr_pkg}\\"\n'
+              print(f"[AuroraSU] Bound kernel manager trust to {mgr_pkg} (size={sign_size})")
+          else:
+              print("::warning::AURORA_MANAGER_SIGN_SIZE/HASH belum diset di Repository Variables — jalankan workflow Build Aurora Manager APK lalu simpan kedua nilai tersebut.")
+
           kb.write_text(s)
-          print("[YukiSU] Built-in patches applied successfully.")
+          print("[AuroraSU] Built-in patches applied successfully.")
           PYEOF
           else
             echo "Integrating pinned FinaSU (LyraVoid/FinaSU)..."
@@ -240,7 +295,7 @@ jobs:
             scripts/config --file out/.config \
               -e KSU_HOOK_TRACEPOINT \
               -e KSU_DYNAMIC_MANAGER
-          elif [ "$SU_VARIANT" = "yukisu" ]; then
+          elif [ "$SU_VARIANT" = "aurorasu" ] || [ "$SU_VARIANT" = "yukisu" ]; then
             scripts/config --file out/.config \
               -e KRETPROBES \
               -e KSU_SUPERKEY
@@ -268,10 +323,12 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
+          OUT_VARIANT="$SU_VARIANT"
+          [ "$OUT_VARIANT" = "yukisu" ] && OUT_VARIANT="aurorasu"
           SU_LABEL="FinaSU"
-          [ "$SU_VARIANT" = "bakasu" ] && SU_LABEL="BakaSU"
-          [ "$SU_VARIANT" = "kowsu" ] && SU_LABEL="KowSU"
-          [ "$SU_VARIANT" = "yukisu" ] && SU_LABEL="YukiSU"
+          [ "$OUT_VARIANT" = "bakasu" ] && SU_LABEL="BakaSU"
+          [ "$OUT_VARIANT" = "kowsu" ] && SU_LABEL="KowSU"
+          [ "$OUT_VARIANT" = "aurorasu" ] && SU_LABEL="AuroraSU"
           mkdir -p AnyKernel3
           (cd AnyKernel3 && git init -q && git remote add origin https://github.com/osm0sis/AnyKernel3.git && git fetch --depth=1 origin 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1 && git checkout -q FETCH_HEAD)
           cp kernel/out/arch/arm64/boot/Image AnyKernel3/Image
@@ -300,7 +357,7 @@ jobs:
           EOF
           KREL=$(cat kernel/out/include/config/kernel.release 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+' || echo "gki")
           TODAY=$(date +%Y%m%d)
-          OUTZIP="AuroraX-GKI-${KREL}-${SU_VARIANT}-${BRAND}-${TODAY}.zip"
+          OUTZIP="AuroraX-GKI-${KREL}-${OUT_VARIANT}-${BRAND}-${TODAY}.zip"
           (cd AnyKernel3 && zip -r9 "../$OUTZIP" * -x .git README.md '*placeholder')
           ls -lh "$OUTZIP"
           echo "OUTZIP=$OUTZIP" >> $GITHUB_ENV
@@ -336,9 +393,9 @@ jobs:
               head -c 8 boot.img | grep -q "ANDROID!"
               BSIZE=$(stat -c%s boot.img)
               [ "$BSIZE" -gt 4000000 ] || { echo "GAGAL: ukuran boot.img hasil repack terlalu kecil ($BSIZE B)"; exit 1; }
-              tar -H ustar -cf "../AuroraX-GKI-${KREL}-${SU_VARIANT}-${BRAND}-${TODAY}-Odin.tar" boot.img
+              tar -H ustar -cf "../AuroraX-GKI-${KREL}-${OUT_VARIANT}-${BRAND}-${TODAY}-Odin.tar" boot.img
             ) || { echo "GAGAL: repack magiskboot / pembuatan Odin .tar gagal"; exit 1; }
-            OUTTAR="AuroraX-GKI-${KREL}-${SU_VARIANT}-${BRAND}-${TODAY}-Odin.tar"
+            OUTTAR="AuroraX-GKI-${KREL}-${OUT_VARIANT}-${BRAND}-${TODAY}-Odin.tar"
             ls -lh "$OUTTAR"
           fi
           echo "OUTTAR=$OUTTAR" >> $GITHUB_ENV
@@ -358,9 +415,12 @@ jobs:
             fi
           fi
 
+          MGR_LABEL="$SU_LABEL"
+          [ "$OUT_VARIANT" = "aurorasu" ] && MGR_LABEL="Aurora Manager"
+
           if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
-            CAP=$(printf '✅ Order GKI %s Built-in #%s SELESAI!\nBranch: %s | Brand: %s\n\nCara pasang: Flash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher.\n⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Risiko kesalahan flash ditanggung pengguna.' \
-              "$SU_LABEL" "$ORDER_ID" "$GKI_BRANCH" "$BRAND")
+            CAP=$(printf '✅ Order GKI %s Built-in #%s SELESAI!\nBranch: %s | Brand: %s\n\nCara pasang: Flash AnyKernel3 ZIP ini lewat Recovery / Kernel Flasher.\nSetelah boot, install APK %s untuk mengelola akses root.\n⚠️ WAJIB backup boot.img / init_boot.img original sebelum flash. Risiko kesalahan flash ditanggung pengguna.' \
+              "$SU_LABEL" "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$MGR_LABEL")
             curl -fsS -F "chat_id=${CHAT_ID}" \
               -F "document=@${OUTZIP}" \
               -F "caption=${CAP}" \
@@ -368,8 +428,8 @@ jobs:
             if [ -n "$TAR_SEND" ]; then
               WRAP_NOTE=""
               [ "$TAR_WRAPPED" = 1 ] && WRAP_NOTE=" (Ekstrak .zip ini dulu untuk mendapatkan file .tar siap Odin)"
-              TCAP=$(printf '📲 ODIN .TAR SIAP FLASH — Order GKI %s Built-in #%s (%s | %s)%s\n\nCara Flash di Odin:\n1. Bootloader wajib Unlocked & vbmeta disable verification.\n2. Masukkan file .tar ke slot AP di Odin lalu klik Start.\n3. Setelah boot, install APK manager %s untuk mengelola akses root.' \
-                "$SU_LABEL" "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$WRAP_NOTE" "$SU_LABEL")
+              TCAP=$(printf '📲 ODIN .TAR SIAP FLASH — Order GKI %s Built-in #%s (%s | %s)%s\n\nCara Flash di Odin:\n1. Bootloader wajib Unlocked & vbmeta disable verification.\n2. Masukkan file .tar ke slot AP di Odin lalu klik Start.\n3. Setelah boot, install APK %s untuk mengelola akses root.' \
+                "$SU_LABEL" "$ORDER_ID" "$GKI_BRANCH" "$BRAND" "$WRAP_NOTE" "$MGR_LABEL")
               curl -fsS -F "chat_id=${CHAT_ID}" \
                 -F "document=@${TAR_SEND}" \
                 -F "caption=${TCAP}" \
@@ -404,7 +464,7 @@ jobs:
           fi
           if [ -n "$ARCH_CHAT" ] && [ -n "$BOT_TOKEN" ]; then
             ACAP=$(printf '📦 ARSIP KERNEL GKI SUKSES\nBranch: %s | Kernel: %s\nMode: #%s | Brand: %s\nOrder: #%s | Tanggal: %s' \
-              "$GKI_BRANCH" "$KREL" "$SU_VARIANT" "$BRAND" "$ORDER_ID" "$TODAY")
+              "$GKI_BRANCH" "$KREL" "$OUT_VARIANT" "$BRAND" "$ORDER_ID" "$TODAY")
             if [ -n "$ARCH_TOPIC" ] && [ "$ARCH_TOPIC" != "0" ]; then
               curl -s -F "chat_id=${ARCH_CHAT}" \
                 -F "message_thread_id=${ARCH_TOPIC}" \
@@ -456,7 +516,7 @@ jobs:
           SU_LABEL="FinaSU"
           [ "$SU_VARIANT" = "bakasu" ] && SU_LABEL="BakaSU"
           [ "$SU_VARIANT" = "kowsu" ] && SU_LABEL="KowSU"
-          [ "$SU_VARIANT" = "yukisu" ] && SU_LABEL="YukiSU"
+          if [ "$SU_VARIANT" = "aurorasu" ] || [ "$SU_VARIANT" = "yukisu" ]; then SU_LABEL="AuroraSU"; fi
           if [ -n "$CHAT_ID" ] && [ -n "$BOT_TOKEN" ]; then
             UMSG=$(printf '❌ Build GKI %s Order #%s GAGAL. Silakan hubungi admin untuk pengecekan / refund saldo.' "$SU_LABEL" "$ORDER_ID")
             curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
