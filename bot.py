@@ -78,6 +78,7 @@ from aurorax.config import (  # noqa: E402
     PRICE_SAMSUNG_CUSTOM,
     PRICE_EXTRACT,
     PRICE_GKI_BRAND,
+    PRICE_CLEAN_BOOT,
     PRICE_SMALI,
     PRICE_SMALI_DEODEX,
     PRICE_PRIORITY,
@@ -545,6 +546,142 @@ def deliver_gki_brand_module(oid: str):
     db.execute("UPDATE brand_orders SET status='done' WHERE order_id=?", (oid,))
     db.commit()
     bot.send_message(ADMIN_ID, f"✅ Modul Brand GKI terkirim! Order #{oid} | Brand: {brand} | User: {uid}")
+
+
+def deliver_clean_boot_order(oid: str, pay_method: str = "wallet"):
+    row = db.execute(
+        "SELECT user_id, chat_id, file_id, src_msg_id, filename, file_size, amount, status FROM clean_boot_orders WHERE order_id=?",
+        (oid,),
+    ).fetchone()
+    if not row:
+        return
+    uid, chat_id, file_id, src_msg_id, orig_fname, fsize_in, amt, status = row
+    if status != "paid":
+        return
+
+    wait_m = None
+    try:
+        wait_m = bot.send_message(
+            chat_id,
+            f"🧹 Order *#{oid}* dibayar! Memeriksa & membersihkan patch root + AVB footer dari `{orig_fname}`...",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+
+    def _fail_and_refund(err_msg: str):
+        safe_e = str(err_msg or "Gagal membersihkan image").replace("`", "'")[:200]
+        ref_note = ""
+        if pay_method != "free" and amt > 0:
+            claimed = False
+            with wallet_lock:
+                cur = db.execute(
+                    "UPDATE clean_boot_orders SET status='refunded' WHERE order_id=? AND status='paid'",
+                    (oid,),
+                )
+                db.commit()
+                claimed = cur.rowcount == 1
+            if claimed:
+                ref_amt = wallet_price(amt)
+                sp_row = db.execute("SELECT stars, charge_id FROM star_payments WHERE order_id=?", (oid,)).fetchone()
+                if sp_row:
+                    stars_cnt, charge_id = sp_row
+                    try:
+                        bot.refund_star_payment(uid, charge_id)
+                        ref_note = f"\n💸 Telegram Stars (*{stars_cnt} ⭐*) Anda telah *otomatis dikembalikan*."
+                    except Exception:
+                        add_balance(uid, ref_amt)
+                        ref_note = f"\n💸 Dana *{fmt_coin(ref_amt)}* otomatis dikembalikan ke *Coin Wallet* Anda (Saldo: `{fmt_coin(get_balance(uid))}`)."
+                else:
+                    add_balance(uid, ref_amt)
+                    ref_note = f"\n💸 Dana *{fmt_coin(ref_amt)}* otomatis dikembalikan ke *Coin Wallet* Anda (Saldo: `{fmt_coin(get_balance(uid))}`)."
+                try:
+                    bot.send_message(ADMIN_ID, f"[CLEAN IMG AUTO-REFUND] Order #{oid} | User {uid} | Method: {pay_method} | Err: {safe_e}")
+                except Exception:
+                    pass
+        else:
+            db.execute("UPDATE clean_boot_orders SET status='failed' WHERE order_id=?", (oid,))
+            db.commit()
+        err_txt = f"❌ Gagal Create Clean IMG (Order *#{oid}*): {safe_e}{ref_note}"
+        try:
+            if wait_m:
+                bot.edit_message_text(err_txt, wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
+            else:
+                bot.send_message(chat_id, err_txt, parse_mode="Markdown")
+        except Exception:
+            try:
+                bot.send_message(chat_id, err_txt.replace("*", "").replace("`", ""))
+            except Exception:
+                pass
+
+    tmp_dir = tempfile.mkdtemp(prefix="cleanboot_")
+    try:
+        if fsize_in and fsize_in > 19 * 1024 * 1024:
+            raw = download_large_via_telethon(chat_id, src_msg_id, max_bytes=136 * 1024 * 1024)
+        else:
+            fi = bot.get_file(file_id)
+            raw = bot.download_file(fi.file_path)
+        res = clean_boot_image_bytes(raw, orig_filename=orig_fname)
+        del raw
+        if not res.get("ok"):
+            return _fail_and_refund(res.get("error") or "Gagal membersihkan image")
+
+        base_slot = "init_boot" if res.get("is_init_boot") else "boot"
+        out_name = f"{base_slot}_clean.img"
+        out_path = os.path.join(tmp_dir, out_name)
+        with open(out_path, "wb") as f:
+            f.write(res["data"])
+        fsize = len(res["data"])
+        acts = res.get("actions") or []
+        warns = res.get("warnings") or []
+        act_lines = "\n".join(f"• {a}" for a in acts) if acts else "• Image sudah bersih (tidak ditemukan patch root/AVB)."
+        warn_block = ("\n\n⚠️ *Catatan / Peringatan:*\n" + "\n".join(f"• {w}" for w in warns)) if warns else ""
+        safe_banner = (res.get("banner") or "").replace("`", "'")[:90]
+        banner_line = f"\n• Kernel: `{safe_banner}`" if safe_banner else ""
+        status_hdr = (
+            f"ℹ️ *Order #{oid} — Image Sudah Bersih (Dikirim Ulang)*"
+            if res.get("already_clean")
+            else f"✅ *Order #{oid} — Clean IMG Berhasil Dibuat!*"
+        )
+        cap = (
+            f"{status_hdr}\n"
+            f"• Target: `{base_slot}.img` (Header v{res['hdr_ver']})\n"
+            f"• Ukuran: `{res['orig_size']/1024/1024:.2f} MB` → `{fsize/1024/1024:.2f} MB`{banner_line}\n\n"
+            f"🧹 *Tindakan Pembersihan:*\n{act_lines}{warn_block}\n\n"
+            "🛡️ *Cara Uji & Flash Aman:*\n"
+            + (
+                f"1. `fastboot flash init_boot {out_name}`\n"
+                if base_slot == "init_boot"
+                else f"1. Uji sementara: `fastboot boot {out_name}`\n2. Jika normal: `fastboot flash boot {out_name}`\n"
+            )
+            + "💡 Mau dibungkus ke `.tar` Samsung Odin? Kirim file ini ke `/totar`."
+        )
+        if len(cap) > 1000:
+            cap = cap[:997] + "..."
+        if fsize > 49 * 1024 * 1024:
+            send_large_via_telethon(chat_id, out_path, cap)
+        else:
+            try:
+                with open(out_path, "rb") as f:
+                    bot.send_document(chat_id, f, caption=cap, parse_mode="Markdown", visible_file_name=out_name)
+            except Exception:
+                with open(out_path, "rb") as f:
+                    bot.send_document(chat_id, f, caption=cap.replace("*", "").replace("`", ""), visible_file_name=out_name)
+        db.execute("UPDATE clean_boot_orders SET status='done' WHERE order_id=?", (oid,))
+        db.commit()
+        if wait_m:
+            try:
+                bot.delete_message(wait_m.chat.id, wait_m.message_id)
+            except Exception:
+                pass
+        try:
+            bot.send_message(ADMIN_ID, f"✅ Clean IMG terkirim! Order #{oid} | File: {orig_fname} -> {out_name} | User: {uid} | Pay: {pay_method}")
+        except Exception:
+            pass
+    except Exception as e:
+        _fail_and_refund(str(e))
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def mask_uid(uid: int) -> str:
@@ -1275,7 +1412,7 @@ def build_main_menu(page: int = 0):
     kb.add(InlineKeyboardButton(f"📦 Extract Partisi ROM - {fmt_coin(PRICE_EXTRACT)}", callback_data="tool:extract"))
     kb.add(InlineKeyboardButton("🌐 Modifikasi TCP Congestion (AnyKernel / Recompile)", callback_data="tool:tcptweak"))
     kb.add(InlineKeyboardButton("🏷️ Rebrand boot.img In-Place (Gratis)", callback_data="tool:rebrandboot"))
-    kb.add(InlineKeyboardButton("🧹 Create Clean boot.img (Unroot / Unpatch — Gratis)", callback_data="tool:cleanboot"))
+    kb.add(InlineKeyboardButton(f"🧹 Create Clean boot.img (Unroot) - {fmt_coin(PRICE_CLEAN_BOOT)}", callback_data="tool:cleanboot"))
     kb.row(
         InlineKeyboardButton("🔍 Cek boot.img (Gratis)", callback_data="tool:cekboot"),
         InlineKeyboardButton("👤 Profil & Referral", callback_data="tool:profile"),
@@ -1287,6 +1424,7 @@ def build_main_menu(page: int = 0):
         "_Kernel (< 5.10 & GKI > 5.10 FinaSU Built-in), Smali Patcher & Extract ROM_\n\n"
         f"🪙 *Daftar Harga (1 Coin = Rp{COIN_IDR_RATE:,}):*\n"
         f"• Extract Partisi ROM `.zip`: `{fmt_coin(PRICE_EXTRACT)}`\n"
+        f"• Create Clean `boot.img` / `init_boot.img`: `{fmt_coin(PRICE_CLEAN_BOOT)}`\n"
         f"• Smali Patcher: `{fmt_coin(PRICE_SMALI)}` (Deodex) / `{fmt_coin(PRICE_SMALI_DEODEX)}` (Auto-Deodex `.vdex`/`.zip`)\n"
         f"• Kernel / FinaSU Built-in (*AuroraX*): `{fmt_coin(PRICE_AURORA)}`\n"
         f"• Kernel / FinaSU Built-in (*Custom Brand*): `{fmt_coin(PRICE_CUSTOM_BRAND)}`\n"
@@ -1489,7 +1627,7 @@ def register_bot_commands():
             BotCommand("totar", "📲 Bungkus .img → .tar Siap Odin (Gratis)"),
             BotCommand("tcptweak", "🌐 Modifikasi TCP Congestion (BBR/Westwood/dll)"),
             BotCommand("rebrandboot", "🏷️ Rebrand nama kernel di boot.img (tanpa recompile)"),
-            BotCommand("cleanboot", "🧹 Create Clean boot.img / init_boot.img (Unroot Gratis)"),
+            BotCommand("cleanboot", f"🧹 Create Clean boot.img / init_boot.img ({fmt_coin(PRICE_CLEAN_BOOT)})"),
             BotCommand("cekboot", "🔍 Cek boot.img / AnyKernel3 (Gratis)"),
             BotCommand("cekstack", "🩺 Cek Konflik Modul Root (Gratis)"),
             BotCommand("paysupport", "🛟 Bantuan Pembayaran & Refund"),
@@ -1813,6 +1951,27 @@ def brand_admin_cb(c):
     reward_referrer(uid, amt)
     bot.edit_message_caption(f"Order Modul Brand #{oid} APPROVED & SENT.", c.message.chat.id, c.message.message_id)
     deliver_gki_brand_module(oid)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("cbadm:"))
+def cleanboot_admin_cb(c):
+    if c.from_user.id != ADMIN_ID:
+        return
+    _, act, oid = c.data.split(":")
+    row = db.execute("SELECT user_id, chat_id, amount, status FROM clean_boot_orders WHERE order_id=?", (oid,)).fetchone()
+    if not row or row[3] != "waiting_verify":
+        return bot.answer_callback_query(c.id, "Order sudah diproses.")
+    uid, chat_id, amt, _ = row
+    if act == "no":
+        db.execute("UPDATE clean_boot_orders SET status='rejected' WHERE order_id=?", (oid,))
+        db.commit()
+        bot.send_message(chat_id, f"❌ Order Clean IMG *#{oid}* ditolak admin.", parse_mode="Markdown")
+        return bot.edit_message_caption(f"Order Clean IMG #{oid} DITOLAK.", c.message.chat.id, c.message.message_id)
+    db.execute("UPDATE clean_boot_orders SET status='paid' WHERE order_id=?", (oid,))
+    db.commit()
+    reward_referrer(uid, amt)
+    bot.edit_message_caption(f"Order Clean IMG #{oid} APPROVED — sedang diproses.", c.message.chat.id, c.message.message_id)
+    threading.Thread(target=deliver_clean_boot_order, args=(oid, "qris"), daemon=True).start()
 
 
 def build_voucher_menu(username: str) -> tuple[str, InlineKeyboardMarkup]:
@@ -2663,6 +2822,7 @@ def cb_pay_stars(c):
         "smali": ("smali_orders", f"Smali Patcher #{oid}", "Patch services.jar + Auto-Deodex modul ZIP siap flash."),
         "extract": ("extract_orders", f"Extract Partisi ROM #{oid}", "Ekstrak partisi boot/init_boot/vbmeta dari ROM ZIP."),
         "brand": ("brand_orders", f"Custom Brand GKI #{oid}", "Generator modul ZIP Custom Brand GKI 5.10-6.12."),
+        "cleanboot": ("clean_boot_orders", f"Create Clean IMG #{oid}", "Unpatch root & AVB footer dari boot.img / init_boot.img."),
         "voucher": ("voucher_orders", f"Voucher Aurora Module #{oid}", "Voucher masa aktif Aurora Module."),
         "digi": ("digi_orders", f"Produk Digital #{oid}", "Transaksi otomatis produk digital AuroraX."),
     }
@@ -2709,7 +2869,7 @@ def on_pre_checkout(q):
         if len(parts) != 3 or parts[0] != "stars":
             return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Payload pembayaran tidak valid.")
         _, kind, oid = parts
-        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
+        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "cleanboot": "clean_boot_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
         tbl = tbl_map.get(kind)
         if not tbl:
             return bot.answer_pre_checkout_query(q.id, ok=False, error_message="Jenis order tidak dikenal.")
@@ -2765,7 +2925,7 @@ def on_successful_stars_payment(msg):
         if len(parts) != 3 or parts[0] != "stars":
             return _emergency_refund_stars("Payload invoice tidak valid")
         _, kind, oid = parts
-        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
+        tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "brand": "brand_orders", "cleanboot": "clean_boot_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
         tbl = tbl_map.get(kind)
         if not tbl:
             return _emergency_refund_stars(f"Jenis order tidak dikenal ({kind})", oid)
@@ -2833,6 +2993,9 @@ def on_successful_stars_payment(msg):
         elif kind == "brand":
             bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Brand GKI Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
             deliver_gki_brand_module(oid)
+        elif kind == "cleanboot":
+            bot.send_message(ADMIN_ID, f"[BAYAR STARS ⭐] Clean IMG Order #{oid} ({stars_paid} ⭐) dari User {uid}.")
+            threading.Thread(target=deliver_clean_boot_order, args=(oid, "stars"), daemon=True).start()
         elif kind == "voucher":
             db.execute("UPDATE voucher_orders SET pay_method=? WHERE order_id=?", (f"Telegram Stars ({stars_paid} ⭐)", oid))
             db.commit()
@@ -2901,6 +3064,19 @@ def pay_with_balance(c):
         user_state.pop(uid, None)
         bot.answer_callback_query(c.id, "Pembayaran saldo berhasil!")
         deliver_gki_brand_module(oid)
+    elif kind == "cleanboot":
+        row = db.execute("SELECT user_id, chat_id, amount, status FROM clean_boot_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[0] != uid or row[3] != "waiting_payment":
+            return bot.answer_callback_query(c.id, "Order tidak valid / sudah dibayar.")
+        _, chat_id, amt, _ = row
+        w_amt = wallet_price(amt)
+        ok_pay, err_pay = atomic_charge_order("clean_boot_orders", oid, uid, w_amt, next_status="paid")
+        if not ok_pay:
+            return bot.answer_callback_query(c.id, err_pay, show_alert=True)
+        user_state.pop(uid, None)
+        bot.answer_callback_query(c.id, f"Dibayar pakai Coin ({fmt_coin(w_amt)})!")
+        bot.send_message(ADMIN_ID, f"[BAYAR COIN] Clean IMG Order #{oid} ({fmt_coin(w_amt)} / Rp{w_amt:,}) dari User {uid}.")
+        threading.Thread(target=deliver_clean_boot_order, args=(oid, "wallet"), daemon=True).start()
     elif kind == "voucher":
         row = db.execute(
             "SELECT user_id, chat_id, qty, unit_price, role, status FROM voucher_orders WHERE order_id=?",
@@ -3027,7 +3203,7 @@ def cb_admin_refund(c):
     if c.from_user.id != ADMIN_ID:
         return
     _, kind, oid = c.data.split(":")
-    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
+    tbl_map = {"build": "orders_v3", "gki": "gki_finasu_orders", "smali": "smali_orders", "extract": "extract_orders", "cleanboot": "clean_boot_orders", "voucher": "voucher_orders", "digi": "digi_orders"}
     tbl = tbl_map.get(kind)
     if not tbl:
         return bot.answer_callback_query(c.id, "Jenis order tidak dikenal.")
@@ -4515,11 +4691,15 @@ def cb_rebrand_brand(c):
         )
 
 
-def ask_clean_boot(chat_id: int, msg_id: int = None):
+def ask_clean_boot(chat_id: int, msg_id: int = None, uid: int = None):
     kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("🪙 Top-Up Coin Wallet", callback_data="tool:wallet"))
     kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+    bal_line = f" (Saldo Anda: `{fmt_coin(get_balance(uid))}`)" if uid else ""
     text = (
-        "🧹 *Create Clean `boot.img` / `init_boot.img` (Unroot / Unpatch — Gratis)*\n\n"
+        f"🧹 *Create Clean `boot.img` / `init_boot.img`* (`{fmt_coin(PRICE_CLEAN_BOOT)}`)\n\n"
+        f"💰 *Biaya:* *{fmt_coin(PRICE_CLEAN_BOOT)}* (`Rp{PRICE_CLEAN_BOOT:,}`){bal_line}\n"
+        "🛡️ _Bisa bayar pakai Coin Wallet, QRIS, atau Telegram Stars — otomatis refund jika file gagal diproses._\n\n"
         "Bot akan membersihkan file `boot.img` atau `init_boot.img` yang sudah dipatch root agar kembali bersih siap flash unroot:\n"
         "• *Magisk:* memulihkan `.backup/init` → `init`, menghapus `.backup`, `overlay.d`, dan file sisa Magisk.\n"
         "• *KernelSU / KSUN / YukiSU / AuroraSU LKM:* memulihkan `init.real` → `init`, menghapus `kernelsu.ko` & `ksuinit`.\n"
@@ -4537,14 +4717,14 @@ def ask_clean_boot(chat_id: int, msg_id: int = None):
 @bot.message_handler(commands=["cleanboot"])
 def cmd_cleanboot(msg):
     user_state[msg.from_user.id] = {"step": "wait_clean_boot"}
-    ask_clean_boot(msg.chat.id)
+    ask_clean_boot(msg.chat.id, uid=msg.from_user.id)
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "tool:cleanboot")
 def cb_tool_cleanboot(c):
     user_state[c.from_user.id] = {"step": "wait_clean_boot"}
     bot.answer_callback_query(c.id)
-    ask_clean_boot(c.message.chat.id, c.message.message_id)
+    ask_clean_boot(c.message.chat.id, c.message.message_id, uid=c.from_user.id)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("gkibr:"))
@@ -5396,79 +5576,46 @@ def handle_document(msg):
             )
         if doc.file_size and doc.file_size > 135 * 1024 * 1024:
             return bot.reply_to(msg, "File terlalu besar (> 135 MB).", parse_mode="Markdown")
-        wait_m = bot.reply_to(
-            msg,
-            "🧹 Memeriksa & membersihkan patch root + AVB footer dari image Anda...",
-            parse_mode="Markdown",
+        orig_fname = (doc.file_name or fname).strip() or "boot.img"
+        fsize_in = int(doc.file_size or 0)
+        oid = f"CB{int(time.time()) % 100000}{random.randint(10, 99)}"
+        amt = with_unique_code(PRICE_CLEAN_BOOT)
+        db.execute(
+            "INSERT INTO clean_boot_orders VALUES (?,?,?,?,?,?,?,?,?)",
+            (oid, uid, msg.chat.id, doc.file_id, msg.message_id, orig_fname, fsize_in, amt, "waiting_payment"),
         )
-
-        def _do_clean_boot():
-            tmp_dir = tempfile.mkdtemp(prefix="cleanboot_")
-            try:
-                if doc.file_size and doc.file_size > 19 * 1024 * 1024:
-                    raw = download_large_via_telethon(msg.chat.id, msg.message_id, max_bytes=136 * 1024 * 1024)
-                else:
-                    fi = bot.get_file(doc.file_id)
-                    raw = bot.download_file(fi.file_path)
-                res = clean_boot_image_bytes(raw, orig_filename=doc.file_name or fname)
-                del raw
-                if not res.get("ok"):
-                    safe_e = str(res.get("error") or "Gagal membersihkan image").replace("`", "'")
-                    return bot.edit_message_text(f"❌ Gagal Create Clean IMG: {safe_e}", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
-                base_slot = "init_boot" if res.get("is_init_boot") else "boot"
-                out_name = f"{base_slot}_clean.img"
-                out_path = os.path.join(tmp_dir, out_name)
-                with open(out_path, "wb") as f:
-                    f.write(res["data"])
-                fsize = len(res["data"])
-                acts = res.get("actions") or []
-                warns = res.get("warnings") or []
-                act_lines = "\n".join(f"• {a}" for a in acts) if acts else "• Image sudah bersih (tidak ditemukan patch root/AVB)."
-                warn_block = ("\n\n⚠️ *Catatan / Peringatan:*\n" + "\n".join(f"• {w}" for w in warns)) if warns else ""
-                safe_banner = (res.get("banner") or "").replace("`", "'")[:90]
-                banner_line = f"\n• Kernel: `{safe_banner}`" if safe_banner else ""
-                status_hdr = (
-                    "ℹ️ *Image Sudah Bersih — Tetap Dikirim Ulang*"
-                    if res.get("already_clean")
-                    else "✅ *Clean IMG Berhasil Dibuat!*"
-                )
-                cap = (
-                    f"{status_hdr}\n"
-                    f"• Target: `{base_slot}.img` (Header v{res['hdr_ver']})\n"
-                    f"• Ukuran: `{res['orig_size']/1024/1024:.2f} MB` → `{fsize/1024/1024:.2f} MB`{banner_line}\n\n"
-                    f"🧹 *Tindakan Pembersihan:*\n{act_lines}{warn_block}\n\n"
-                    "🛡️ *Cara Uji & Flash Aman:*\n"
-                    + (
-                        f"1. `fastboot flash init_boot {out_name}`\n"
-                        if base_slot == "init_boot"
-                        else f"1. Uji sementara: `fastboot boot {out_name}`\n2. Jika normal: `fastboot flash boot {out_name}`\n"
-                    )
-                    + "💡 Mau dibungkus ke `.tar` Samsung Odin? Kirim file ini ke `/totar`."
-                )
-                if len(cap) > 1000:
-                    cap = cap[:997] + "..."
-                if fsize > 49 * 1024 * 1024:
-                    send_large_via_telethon(msg.chat.id, out_path, cap)
-                else:
-                    try:
-                        with open(out_path, "rb") as f:
-                            bot.send_document(msg.chat.id, f, caption=cap, parse_mode="Markdown", visible_file_name=out_name)
-                    except Exception:
-                        with open(out_path, "rb") as f:
-                            bot.send_document(msg.chat.id, f, caption=cap.replace("*", "").replace("`", ""), visible_file_name=out_name)
-                user_state.pop(uid, None)
-                try:
-                    bot.delete_message(wait_m.chat.id, wait_m.message_id)
-                except Exception:
-                    pass
-            except Exception as e:
-                safe_e = str(e).replace("`", "'")[:180]
-                bot.edit_message_text(f"❌ Error Create Clean IMG: `{safe_e}`", wait_m.chat.id, wait_m.message_id, parse_mode="Markdown")
-            finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-
-        threading.Thread(target=_do_clean_boot, daemon=True).start()
-        return
+        db.commit()
+        uname = msg.from_user.username or ""
+        if is_free_tester(uname):
+            user_state.pop(uid, None)
+            db.execute("UPDATE clean_boot_orders SET status='paid', amount=0 WHERE order_id=?", (oid,))
+            db.commit()
+            threading.Thread(target=deliver_clean_boot_order, args=(oid, "free"), daemon=True).start()
+            return
+        user_state[uid] = {"step": "wait_cleanboot_proof", "order_id": oid}
+        bal = get_balance(uid)
+        w_amt = wallet_price(amt)
+        stars = idr_to_stars(amt)
+        kb = InlineKeyboardMarkup()
+        if bal >= w_amt:
+            kb.add(InlineKeyboardButton(f"🪙 Bayar Instan Pakai Coin ({fmt_coin(w_amt)})", callback_data=f"paybal:cleanboot:{oid}"))
+        else:
+            kb.add(InlineKeyboardButton("🪙 Top-Up Coin Wallet", callback_data="tool:wallet"))
+        kb.add(InlineKeyboardButton(f"⭐ Bayar Instan via Telegram Stars ({stars} ⭐)", callback_data=f"paystars:cleanboot:{oid}"))
+        kb.add(InlineKeyboardButton("⬅️ Kembali ke Menu Utama", callback_data="back:menu"))
+        safe_fn = orig_fname.replace("`", "'")[:64]
+        cap_inv = (
+            f"🧹 *Order Create Clean IMG #{oid}*\n"
+            f"• File: `{safe_fn}` (`{fsize_in/1024/1024:.2f} MB`)\n"
+            f"• Harga: *{fmt_coin(w_amt)}* (Saldo Anda: `{fmt_coin(bal)}`)\n"
+            f"• Transfer QRIS: *Rp{amt:,}* | Telegram Stars: *{stars} ⭐*\n\n"
+            "🛡️ _Jika file gagal diproses / korup, Coin atau Stars akan otomatis di-refund._\n\n"
+            "Klik tombol *Bayar Pakai Coin / Stars* untuk proses instan, atau transfer QRIS *persis sampai 3 digit terakhir* lalu kirim bukti transfer ke chat ini."
+        )
+        if os.path.exists(QRIS_PATH):
+            with open(QRIS_PATH, "rb") as q:
+                return bot.send_photo(msg.chat.id, q, caption=cap_inv, parse_mode="Markdown", reply_markup=kb)
+        return bot.send_message(msg.chat.id, cap_inv, parse_mode="Markdown", reply_markup=kb)
 
     if not (st and st.get("step") == "wait_boot_scan") and not fname.endswith((".img", ".win", ".zip")):
         return
@@ -6518,6 +6665,26 @@ def recv_proof(msg):
         )
         bot.send_photo(ADMIN_ID, msg.photo[-1].file_id, caption=f"Bukti Bayar Modul Brand #{oid}\nUser: {uid}\nBrand: {row[0]}\nTotal: Rp{row[1]:,}", reply_markup=kb)
         return bot.reply_to(msg, f"Bukti transfer Order Modul Brand #{oid} diterima. Menunggu verifikasi admin.")
+    if st.get("step") == "wait_cleanboot_proof":
+        oid = st["order_id"]
+        user_state.pop(uid, None)
+        row = db.execute("SELECT filename, amount, status FROM clean_boot_orders WHERE order_id=?", (oid,)).fetchone()
+        if not row or row[2] != "waiting_payment":
+            return
+        db.execute("UPDATE clean_boot_orders SET status='waiting_verify' WHERE order_id=?", (oid,))
+        db.commit()
+        kb = InlineKeyboardMarkup()
+        kb.row(
+            InlineKeyboardButton("Approve & Proses Clean IMG", callback_data=f"cbadm:ok:{oid}"),
+            InlineKeyboardButton("Tolak", callback_data=f"cbadm:no:{oid}"),
+        )
+        bot.send_photo(
+            ADMIN_ID,
+            msg.photo[-1].file_id,
+            caption=f"Bukti Bayar Create Clean IMG #{oid}\nUser: {uid}\nFile: {row[0]}\nTotal: {fmt_coin(row[1], strip_unique=True)} (Rp{row[1]:,})",
+            reply_markup=kb,
+        )
+        return bot.reply_to(msg, f"✅ Bukti transfer Order Clean IMG *#{oid}* diterima. Menunggu verifikasi admin.", parse_mode="Markdown")
     if st.get("step") == "wait_gkifinasu_proof":
         oid = st["order_id"]
         user_state.pop(uid, None)

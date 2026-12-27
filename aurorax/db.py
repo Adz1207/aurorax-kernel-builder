@@ -142,6 +142,19 @@ db.execute(
     )"""
 )
 db.execute(
+    """CREATE TABLE IF NOT EXISTS clean_boot_orders(
+        order_id TEXT PRIMARY KEY,
+        user_id INT,
+        chat_id INT,
+        file_id TEXT,
+        src_msg_id INT,
+        filename TEXT,
+        file_size INT,
+        amount INT,
+        status TEXT
+    )"""
+)
+db.execute(
     """CREATE TABLE IF NOT EXISTS smali_orders(
         order_id TEXT PRIMARY KEY,
         user_id INT,
